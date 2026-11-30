@@ -543,6 +543,9 @@ async fn receive<R: SocketStreamReader>(
     buffer[..initial.len()].copy_from_slice(initial);
     let (mut position, mut end) = (0, initial.len());
     let mut immediate = 0;
+    // The lane's socket reads wait on its signal for every record, so they
+    // share one registration with this task rather than each registering.
+    let cancellation = &cancellation.watch();
     let mut cancelled = std::pin::pin!(cancellation.cancelled());
     loop {
         // Once plaintext is available, return it to the consumer before
@@ -621,6 +624,9 @@ async fn transmit<W: SocketStreamWriter>(
     // Keep initialized storage between records. The valid ciphertext range is
     // tracked separately so small writes do not zero the full capacity again.
     buffer.resize(buffer.len().max(CAPACITY), 0);
+    // The lane's socket writes wait on its signal for every record, so they
+    // share one registration with this task rather than each registering.
+    let cancellation = &cancellation.watch();
     let mut cancelled = std::pin::pin!(cancellation.cancelled());
     loop {
         cancellation.check()?;
