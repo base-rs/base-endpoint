@@ -67,6 +67,10 @@ Prepare a release with `cargo bake cargo:release:patch` (or `minor`, `major`, or
 
 See [releases.md](releases.md) for the full release history.
 
+### v0.4.1
+
+- Watch each TLS lane's cancellation, so its socket reads and writes share one registration rather than registering a listener for every record, which lowered client CPU per request over HTTPS by up to 3% in base-http's client benchmark. This requires `base-scheduler` 0.6.4, for `Cancellation::watch`. ([#15](https://github.com/base-rs/base-endpoint/pull/15))
+
 ### v0.4.0
 
 - **Breaking:** depend on `base-scheduler 0.6`, whose capability traits appear in this crate's public API. This crate reads only streams and constructs no `SocketRecvResult`, so 0.6's packet ECN, including the new `SocketRecvResult::ecn` field, does not affect its streams or rustls connections.
@@ -74,11 +78,6 @@ See [releases.md](releases.md) for the full release history.
 ### v0.3.0
 
 - **Breaking:** depend on `base-scheduler 0.5`, whose capability traits appear in this crate's public API. This crate reads sockets only through `read_into` and `try_read_into`, whose contract 0.5 leaves unchanged, so the readiness rule that 0.5 extends to the other consuming reads does not affect its streams or rustls connections. `ReadableStream` has no vectored read, so it does not carry the scheduler's new `try_read_vectored`.
-
-### v0.2.0
-
-- **Breaking:** add the required `ReadableStream::try_read_into`, which attempts one read now without waiting. Scheduler stream readers forward it to `SocketStreamReader::try_read_into`, and the rustls duplex reader drives its receive lane to read the socket immediately. Implementations outside this crate must add it; wrappers should forward it.
-- **Breaking:** depend on `base-scheduler 0.4`, whose capability traits appear in this crate's public API.
 
 <!-- bake-readme:releases:end -->
 

@@ -1,6 +1,6 @@
 # Releases
 
-## Unreleased
+## v0.4.1
 
 - Watch each TLS lane's cancellation, so its socket reads and writes share one registration rather than registering a listener for every record, which lowered client CPU per request over HTTPS by up to 3% in base-http's client benchmark. This requires `base-scheduler` 0.6.4, for `Cancellation::watch`. ([#15](https://github.com/base-rs/base-endpoint/pull/15))
 
