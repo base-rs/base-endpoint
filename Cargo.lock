@@ -252,18 +252,18 @@ dependencies = [
 
 [[package]]
 name = "base-scheduler"
-version = "0.6.0"
+version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52d978231df300e03843100c9d738f369a638b018d2aabf93863cdccbd08db6d"
+checksum = "041e00f97e89eff1ed8dfa489a8d7638857a0c7c2e84ffd61c3638c9b780cb14"
 dependencies = [
  "event-listener",
 ]
 
 [[package]]
 name = "base-scheduler-native"
-version = "0.6.0"
+version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4691682bed312fa4acefc5f208490c4d1a6d2bfe0cbc8759a6bc06e71e847ee6"
+checksum = "afad3ac2fdd25a4610ede244747e9b9f9cb6241c8b755a5aeb5c724b7cd444da"
 dependencies = [
  "async-task",
  "base-scheduler",
@@ -275,9 +275,9 @@ dependencies = [
 
 [[package]]
 name = "base-scheduler-selector"
-version = "0.6.0"
+version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "26b62ae0ae7a678dd1bafdc78799e795ca1c5194525475c1326132c5cd83236c"
+checksum = "992bf25ab3a54436afd9e3d1ec8f7a3130bd68b8e8519b4c9529e1056ee5e483"
 dependencies = [
  "async-io",
  "base-scheduler",
@@ -293,15 +293,15 @@ dependencies = [
 
 [[package]]
 name = "base-scheduler-timers"
-version = "0.6.0"
+version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b03450e950772cebbf0615964475e9809c5103894b3f178c0aa8c123e03ed6c"
+checksum = "e5553265a02fbaa70f0841c46ecbe67ba7ac985613093b650d4a61cf895f5a78"
 
 [[package]]
 name = "base-scheduler-tokio"
-version = "0.6.0"
+version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c46960cb99ea9e951c83dfc8d583c26d400ca6b28c0964d6844390343233aef"
+checksum = "a2632eb698eb499573eb15c8acff6d20834a0bff0a178f52111e591cd562c19e"
 dependencies = [
  "async-io",
  "base-scheduler",
@@ -444,7 +444,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -993,7 +993,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1194,7 +1194,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
