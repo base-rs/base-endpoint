@@ -1,5 +1,9 @@
 # Releases
 
+## Unreleased
+
+- Watch each TLS lane's cancellation, so its socket reads and writes share one registration rather than registering a listener for every record, which lowered client CPU per request over HTTPS by up to 3% in base-http's client benchmark. This requires `base-scheduler` 0.6.4, for `Cancellation::watch`. ([#15](https://github.com/base-rs/base-endpoint/pull/15))
+
 ## v0.4.0
 
 - **Breaking:** depend on `base-scheduler 0.6`, whose capability traits appear in this crate's public API. This crate reads only streams and constructs no `SocketRecvResult`, so 0.6's packet ECN, including the new `SocketRecvResult::ecn` field, does not affect its streams or rustls connections.
