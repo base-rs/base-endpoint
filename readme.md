@@ -67,6 +67,10 @@ Prepare a release with `cargo bake cargo:release:patch` (or `minor`, `major`, or
 
 See [releases.md](releases.md) for the full release history.
 
+### v0.4.2
+
+- Add `WritableStream::finish`, a half-close that delivers accepted output and tells the peer no more follows while input keeps working, so that a server can linger before closing instead of having unread input reset its last response. Socket streams shut down their write direction, and the rustls duplex sends `close_notify` and then does the same. This requires `base-scheduler` 0.6.6, for `SocketStreamWriter::shutdown_write`.
+
 ### v0.4.1
 
 - Watch each TLS lane's cancellation, so its socket reads and writes share one registration rather than registering a listener for every record, which lowered client CPU per request over HTTPS by up to 3% in base-http's client benchmark. This requires `base-scheduler` 0.6.4, for `Cancellation::watch`. ([#15](https://github.com/base-rs/base-endpoint/pull/15))
@@ -74,10 +78,6 @@ See [releases.md](releases.md) for the full release history.
 ### v0.4.0
 
 - **Breaking:** depend on `base-scheduler 0.6`, whose capability traits appear in this crate's public API. This crate reads only streams and constructs no `SocketRecvResult`, so 0.6's packet ECN, including the new `SocketRecvResult::ecn` field, does not affect its streams or rustls connections.
-
-### v0.3.0
-
-- **Breaking:** depend on `base-scheduler 0.5`, whose capability traits appear in this crate's public API. This crate reads sockets only through `read_into` and `try_read_into`, whose contract 0.5 leaves unchanged, so the readiness rule that 0.5 extends to the other consuming reads does not affect its streams or rustls connections. `ReadableStream` has no vectored read, so it does not carry the scheduler's new `try_read_vectored`.
 
 <!-- bake-readme:releases:end -->
 
