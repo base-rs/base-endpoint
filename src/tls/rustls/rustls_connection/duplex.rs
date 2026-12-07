@@ -55,8 +55,6 @@ struct State {
     failure: Option<Failure>,
     finished: bool,
     output_closed: bool,
-    // Whether close_notify has been queued, by `finish` or teardown.
-    close_notified: bool,
     // The half-close `finish` requested, which the transmit lane performs.
     shutdown: Shutdown,
     // Incremented by each immediate read; receive retries the socket at once
@@ -412,7 +410,15 @@ impl WritableStream for EncryptedSocketStreamWriter<'_> {
             .delivered(&self.transmitter, ticket, cancellation)
             .await
     }
+    /// Over TLS, close the plaintext output, send `close_notify`, then shut
+    /// down the socket's write direction once it is delivered. A call that is
+    /// already cancelled changes nothing. Once `close_notify` is queued,
+    /// cancelling stops only the wait: output stays closed, the half-close
+    /// completes in the background, and a later call reports its outcome. A
+    /// failed half-close is reported only to `finish`, not by
+    /// [`with_duplex`](RustlsConnection::with_duplex), and input keeps working.
     async fn finish(&mut self, cancellation: &Cancellation) -> OperationResult<()> {
+        cancellation.check()?;
         if self.closed {
             return Err(closed());
         }
@@ -427,10 +433,8 @@ impl WritableStream for EncryptedSocketStreamWriter<'_> {
             if matches!(state.shutdown, Shutdown::None) {
                 // Close the plaintext output and queue close_notify behind it;
                 // the transmit lane shuts the socket down once it is delivered.
-                // Teardown sends close_notify only after the application, which
-                // holds this writer, has returned.
+                // Teardown sends close_notify only when this has not.
                 state.output_closed = true;
-                state.close_notified = true;
                 state.tls.send_close_notify();
                 state.issued += 1;
                 state.shutdown = Shutdown::Requested(state.issued);
@@ -501,7 +505,6 @@ impl<C: Send + 'static> RustlsConnection<C> {
                     failure: None,
                     finished: false,
                     output_closed: false,
-                    close_notified: false,
                     shutdown: Shutdown::None,
                     immediate: 0,
                 }),
@@ -564,8 +567,7 @@ impl<C: Send + 'static> RustlsConnection<C> {
                     let ticket = {
                         let mut state = lock(&shared.state);
                         // A writer that finished its output has sent it already.
-                        if !state.close_notified {
-                            state.close_notified = true;
+                        if matches!(state.shutdown, Shutdown::None) {
                             state.tls.send_close_notify();
                             state.issued += 1;
                         }
@@ -685,9 +687,27 @@ async fn receive<R: SocketStreamReader>(
     }
 }
 
+// The transmit lane's next step, decided under one lock.
+enum Next {
+    Write,
+    Flush(u64),
+    ShutDown,
+    Idle,
+}
+
 // Whether a requested half-close's close_notify has been delivered.
 fn shutdown_due(state: &State) -> bool {
     matches!(state.shutdown, Shutdown::Requested(ticket) if state.delivered >= ticket)
+}
+
+// Whether a half-close's close_notify has been delivered, after which nothing
+// more may be sent.
+fn output_ended(state: &State) -> bool {
+    match state.shutdown {
+        Shutdown::None => false,
+        Shutdown::Requested(ticket) => state.delivered >= ticket,
+        Shutdown::Done(_) => true,
+    }
 }
 
 async fn transmit<W: SocketStreamWriter>(
@@ -723,31 +743,45 @@ async fn transmit<W: SocketStreamWriter>(
         }
         end = 0;
         position = 0;
-        let ticket = {
+        let next = {
             let mut state = lock(&shared.state);
             if state.tls.wants_write() {
-                // Rustls reports only destination errors; a memory cursor has none.
-                end = state
-                    .tls
-                    .write_tls(&mut io::Cursor::new(buffer.as_mut_slice()))
-                    .expect("writing TLS records to memory cannot fail");
+                if output_ended(&state) {
+                    // Nothing may follow a delivered close_notify, such as a
+                    // TLS 1.2 alert answering a peer's renegotiation; it would
+                    // also fail on the shut socket and end input with it.
+                    state
+                        .tls
+                        .write_tls(&mut io::sink())
+                        .expect("discarding TLS records cannot fail");
+                } else {
+                    // Rustls reports only destination errors; a memory cursor has none.
+                    end = state
+                        .tls
+                        .write_tls(&mut io::Cursor::new(buffer.as_mut_slice()))
+                        .expect("writing TLS records to memory cannot fail");
+                }
             }
-            if end == 0 && (dirty || state.delivered < state.issued) {
-                Some(state.issued)
+            if end != 0 {
+                Next::Write
+            } else if dirty || state.delivered < state.issued {
+                Next::Flush(state.issued)
+            } else if shutdown_due(&state) {
+                Next::ShutDown
             } else {
-                None
+                Next::Idle
             }
         };
-        if end != 0 {
+        if let Next::Write = next {
             shared.writable.notify(usize::MAX);
             continue;
         }
-        if let Some(ticket) = ticket {
+        if let Next::Flush(ticket) = next {
             writer.flush(cancellation).await?;
             lock(&shared.state).delivered = ticket;
             dirty = false;
             shared.writable.notify(usize::MAX);
-        } else if shutdown_due(&lock(&shared.state)) {
+        } else if let Next::ShutDown = next {
             // A failed half-close is reported to the writer that requested it,
             // and leaves input working; the lane has nothing more to send. A
             // cancelled lane stops at the top of its loop.

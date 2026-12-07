@@ -44,9 +44,11 @@ pub trait WritableStream: Send {
     /// Deliver all previously accepted bytes, then tell the peer that no more
     /// follow, while the transport's input keeps working: a half-close. A TCP
     /// stream shuts down its write direction; TLS sends `close_notify` and then
-    /// does the same. Later writes fail. If the wait for delivery fails or is
-    /// cancelled, the peer is not told. Wrappers must forward this; the default
-    /// reports `Unsupported`.
+    /// does the same. Later writes fail. A call that is already cancelled, or
+    /// whose wait for delivery fails, tells the peer nothing. A transport that
+    /// has begun telling the peer may finish doing so after a later
+    /// cancellation, which then stops only the wait; a later call reports the
+    /// outcome. Wrappers must forward this; the default reports `Unsupported`.
     ///
     /// A server lingering before it closes, so that unread input cannot reset
     /// the connection and discard its last response, finishes its output first.

@@ -57,3 +57,91 @@ fn socket_wake_reaches_both_pollers_and_completion_releases_their_wakers() {
     assert_eq!(Arc::strong_count(&foreground), 2);
     assert_eq!(Arc::strong_count(&background), 2);
 }
+
+// Records every byte written to the socket.
+#[derive(Default)]
+struct Recording(Vec<u8>);
+
+impl SocketStreamWriter for Recording {
+    type Buffer = Vec<u8>;
+    async fn write(&mut self, buffer: &[u8], _: &Cancellation) -> OperationResult<usize> {
+        self.0.extend_from_slice(buffer);
+        Ok(buffer.len())
+    }
+    async fn flush(&mut self, _: &Cancellation) -> OperationResult<()> {
+        Ok(())
+    }
+    async fn close(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    async fn write_vectored(
+        &mut self,
+        _: &[io::IoSlice<'_>],
+        _: &Cancellation,
+    ) -> OperationResult<usize> {
+        unreachable!("the lane writes borrowed records")
+    }
+    async fn write_vectored_with_flags(
+        &mut self,
+        _: &[io::IoSlice<'_>],
+        _: base_scheduler::SocketSendFlags,
+        _: &Cancellation,
+    ) -> OperationResult<usize> {
+        unreachable!("the lane writes borrowed records")
+    }
+    async fn write_owned_vectored<B: base_scheduler::IoBufSequence>(
+        &mut self,
+        _: B,
+        _: base_scheduler::SocketSendFlags,
+        _: &Cancellation,
+    ) -> (OperationResult<usize>, B) {
+        unreachable!("the lane writes borrowed records")
+    }
+    async fn submit(
+        &mut self,
+        _: Vec<u8>,
+        _: &Cancellation,
+    ) -> Result<(), (OperationError, Vec<u8>)> {
+        unreachable!("the lane writes borrowed records")
+    }
+}
+
+#[test]
+fn output_rustls_queues_after_a_half_close_is_discarded() {
+    let config = ::rustls::ClientConfig::builder()
+        .with_root_certificates(::rustls::RootCertStore::empty())
+        .with_no_client_auth();
+    // A fresh client wants to write its hello, standing in for any record
+    // rustls queues after close_notify, such as an alert answering a peer.
+    let tls: ::rustls::Connection = ::rustls::ClientConnection::new(
+        Arc::new(config),
+        ::rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+    )
+    .unwrap()
+    .into();
+    assert!(tls.wants_write());
+    let shared = Shared {
+        state: Mutex::new(State {
+            tls,
+            plaintext: 0,
+            issued: 0,
+            delivered: 0,
+            failure: None,
+            finished: false,
+            output_closed: true,
+            shutdown: Shutdown::Done(Ok(())),
+            immediate: 0,
+        }),
+        writable: Event::new(),
+        transmit: AtomicWaker::new(),
+    };
+    let mut writer = Recording::default();
+    let cancellation = Cancellation::new();
+    {
+        let lane = std::pin::pin!(transmit(&shared, &mut writer, Vec::new(), 0, &cancellation));
+        // The lane discards the record and waits for more work.
+        assert!(futures_lite::future::block_on(futures_lite::future::poll_once(lane)).is_none());
+    }
+    assert!(writer.0.is_empty());
+    assert!(!lock(&shared.state).tls.wants_write());
+}
