@@ -869,8 +869,12 @@ fn duplex_directions_handle_empty_cancelled_closed_and_finished_operations() {
     assert_eq!(error.kind(), ErrorKind::BrokenPipe);
     let error = run(&memory, &mut peer, writer.write(b"data", &never)).unwrap_err();
     assert_eq!(io_kind(&error), ErrorKind::BrokenPipe);
+    let error = run(&memory, &mut peer, writer.finish(&never)).unwrap_err();
+    assert_eq!(io_kind(&error), ErrorKind::BrokenPipe);
     run(&memory, &mut peer, ReadableStream::close(&mut reader)).unwrap();
     run(&memory, &mut peer, WritableStream::close(&mut writer)).unwrap();
+    let error = run(&memory, &mut peer, writer.finish(&never)).unwrap_err();
+    assert_eq!(io_kind(&error), ErrorKind::BrokenPipe);
     assert_eq!(
         run(&memory, &mut peer, reader.read_into(&mut [0], &never)).unwrap(),
         0
@@ -1004,6 +1008,8 @@ fn duplex_transmit_failures_are_reported_to_later_output() {
                     let error = writer.flush(&never).await.unwrap_err();
                     assert_eq!(io_kind(&error), kind);
                     let error = writer.write(b"data", &never).await.unwrap_err();
+                    assert_eq!(io_kind(&error), kind);
+                    let error = writer.finish(&never).await.unwrap_err();
                     assert_eq!(io_kind(&error), kind);
                     Err::<(), _>(error)
                 },
@@ -1319,4 +1325,29 @@ fn duplex_input_fails_when_oversized_handshake_messages_fill_the_deframer() {
         );
         assert_eq!(io_kind(&result.unwrap_err()), ErrorKind::InvalidData);
     }
+}
+
+#[test]
+fn duplex_finish_reports_a_transport_that_cannot_end_its_output() {
+    let memory = Memory::default();
+    let mut peer = Peer::new();
+    let connection = connect(&memory, &mut peer);
+    let result = run(
+        &memory,
+        &mut peer,
+        connection.with_duplex(
+            &memory,
+            &Cancellation::never(),
+            |_reader, mut writer| async move {
+                let never = Cancellation::never();
+                assert_eq!(writer.write(b"data", &never).await?, 4);
+                // close_notify is delivered, but this transport cannot shut down its output.
+                let error = writer.finish(&never).await.unwrap_err();
+                assert_eq!(io_kind(&error), ErrorKind::Unsupported);
+                assert!(writer.write(b"data", &never).await.is_err());
+                Ok::<_, OperationError>(())
+            },
+        ),
+    );
+    result.unwrap();
 }

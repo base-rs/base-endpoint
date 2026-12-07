@@ -41,6 +41,31 @@ pub trait WritableStream: Send {
         cancellation: &Cancellation,
     ) -> impl Future<Output = OperationResult<()>> + Send;
 
+    /// Deliver all previously accepted bytes, then tell the peer that no more
+    /// follow, while the transport's input keeps working: a half-close. A TCP
+    /// stream shuts down its write direction; TLS sends `close_notify` and then
+    /// does the same. Later writes fail. A call that is already cancelled, or
+    /// whose wait for delivery fails, tells the peer nothing. A transport that
+    /// has begun telling the peer may finish doing so after a later
+    /// cancellation, which then stops only the wait; a later call reports the
+    /// outcome. Wrappers must forward this; the default reports `Unsupported`.
+    ///
+    /// A server lingering before it closes, so that unread input cannot reset
+    /// the connection and discard its last response, finishes its output first.
+    fn finish(
+        &mut self,
+        cancellation: &Cancellation,
+    ) -> impl Future<Output = OperationResult<()>> + Send {
+        let _ = cancellation;
+        async {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this stream cannot end its output alone",
+            )
+            .into())
+        }
+    }
+
     /// Retire this direction. Flush first when delivery is required.
     fn close(&mut self) -> impl Future<Output = io::Result<()>> + Send;
 }
@@ -71,6 +96,9 @@ impl<W: SocketStreamWriter> WritableStream for W {
     }
     async fn flush(&mut self, cancellation: &Cancellation) -> OperationResult<()> {
         SocketStreamWriter::flush(self, cancellation).await
+    }
+    async fn finish(&mut self, cancellation: &Cancellation) -> OperationResult<()> {
+        SocketStreamWriter::shutdown_write(self, cancellation).await
     }
     async fn close(&mut self) -> io::Result<()> {
         SocketStreamWriter::close(self).await

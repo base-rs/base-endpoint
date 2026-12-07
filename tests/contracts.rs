@@ -123,3 +123,36 @@ fn tls_contracts_support_non_socket_transports_and_custom_listener_representatio
         assert_eq!(session.0, "accepted connection");
     });
 }
+
+// Output that cannot end alone, relying on the default half-close.
+struct Unfinishable;
+
+impl base_endpoint::stream::WritableStream for Unfinishable {
+    async fn write(
+        &mut self,
+        buffer: &[u8],
+        _: &Cancellation,
+    ) -> base_scheduler::OperationResult<usize> {
+        Ok(buffer.len())
+    }
+    async fn flush(&mut self, _: &Cancellation) -> base_scheduler::OperationResult<()> {
+        Ok(())
+    }
+    async fn close(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn streams_that_cannot_end_their_output_alone_report_it_unsupported() {
+    use base_endpoint::stream::WritableStream;
+    let mut stream = Unfinishable;
+    let never = Cancellation::never();
+    futures_lite::future::block_on(async {
+        assert_eq!(stream.write(b"x", &never).await.unwrap(), 1);
+        stream.flush(&never).await.unwrap();
+        let error = stream.finish(&never).await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        stream.close().await.unwrap();
+    });
+}

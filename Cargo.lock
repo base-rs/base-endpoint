@@ -252,18 +252,18 @@ dependencies = [
 
 [[package]]
 name = "base-scheduler"
-version = "0.6.4"
+version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "041e00f97e89eff1ed8dfa489a8d7638857a0c7c2e84ffd61c3638c9b780cb14"
+checksum = "12a9660668632bbb4a71b9226b179ff8d5817e8637aa04b3653b4115eeffecb2"
 dependencies = [
  "event-listener",
 ]
 
 [[package]]
 name = "base-scheduler-native"
-version = "0.6.4"
+version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "afad3ac2fdd25a4610ede244747e9b9f9cb6241c8b755a5aeb5c724b7cd444da"
+checksum = "05c1ffeffddfd8dc5f927cca51e49b97fbb30d48c91f4156633e2fc8ba429ed3"
 dependencies = [
  "async-task",
  "base-scheduler",
@@ -275,9 +275,9 @@ dependencies = [
 
 [[package]]
 name = "base-scheduler-selector"
-version = "0.6.4"
+version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "992bf25ab3a54436afd9e3d1ec8f7a3130bd68b8e8519b4c9529e1056ee5e483"
+checksum = "06ca24c869d84f61b0787dcdc590d0e9414bdd819ba31a5911e9504709f10c1b"
 dependencies = [
  "async-io",
  "base-scheduler",
@@ -293,15 +293,15 @@ dependencies = [
 
 [[package]]
 name = "base-scheduler-timers"
-version = "0.6.4"
+version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5553265a02fbaa70f0841c46ecbe67ba7ac985613093b650d4a61cf895f5a78"
+checksum = "dc7676129e7cb1f445f88f689fdf303ad3c5898acb63e32dc47c5e23d29bbf96"
 
 [[package]]
 name = "base-scheduler-tokio"
-version = "0.6.4"
+version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2632eb698eb499573eb15c8acff6d20834a0bff0a178f52111e591cd562c19e"
+checksum = "82d66bf3276f4159434c90a0cba7b73306398d831319b099d5fc16f160866f4c"
 dependencies = [
  "async-io",
  "base-scheduler",
