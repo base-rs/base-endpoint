@@ -1071,3 +1071,86 @@ fn duplex_immediate_reads_reach_the_transport_without_waiting() {
     });
     peer.join().unwrap();
 }
+
+#[test]
+fn duplex_finish_sends_close_notify_and_ends_output_while_input_continues() {
+    use base_endpoint::stream::{ReadableStream, WritableStream};
+    let scheduler = native();
+    let (client_config, server_config) = configs(false);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let peer = std::thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut stream = rustls::StreamOwned::new(
+            rustls::ServerConnection::new(server_config).unwrap(),
+            socket,
+        );
+        // The request, then close_notify, then the end of the TCP stream.
+        let mut input = Vec::new();
+        stream.read_to_end(&mut input).unwrap();
+        assert_eq!(&input, b"request");
+        let mut tcp = [0; 1];
+        assert_eq!(stream.sock.read(&mut tcp).unwrap(), 0);
+        // The client still reads after ending its output.
+        stream.write_all(b"reply").unwrap();
+        stream.conn.send_close_notify();
+        stream.flush().unwrap();
+    });
+    block_on(async {
+        scheduler
+            .timeout(Duration::from_secs(15), async {
+                let endpoint = TlsClientEndpoint::new(
+                    AddressEndpoint::new(address),
+                    RustlsConnector::new(client_config),
+                    "localhost",
+                );
+                let connection = endpoint
+                    .connect(&scheduler, &Cancellation::never())
+                    .await
+                    .unwrap();
+                let never = Cancellation::never();
+                connection
+                    .with_duplex(
+                        &scheduler,
+                        &Cancellation::never(),
+                        |mut reader, mut writer| async move {
+                            let mut data: &[u8] = b"request";
+                            while !data.is_empty() {
+                                data = &data[writer.write(data, &never).await?..];
+                            }
+                            // A cancelled finish tells the peer nothing.
+                            let cancelled = Cancellation::new();
+                            cancelled.cancel();
+                            assert!(matches!(
+                                writer.finish(&cancelled).await,
+                                Err(OperationError::Cancelled(_))
+                            ));
+                            writer.finish(&never).await?;
+                            // Finishing again reports the same half-close.
+                            writer.finish(&never).await?;
+                            assert!(writer.write(b"more", &never).await.is_err());
+                            let mut input = Vec::new();
+                            let mut buffer = [0; 16];
+                            loop {
+                                let count = reader.read_into(&mut buffer, &never).await?;
+                                if count == 0 {
+                                    break;
+                                }
+                                input.extend_from_slice(&buffer[..count]);
+                            }
+                            assert_eq!(&input, b"reply");
+                            Ok::<(), OperationError>(())
+                        },
+                    )
+                    .await
+                    .unwrap();
+            })
+            .await
+            .unwrap();
+        scheduler.shutdown().await;
+    });
+    peer.join().unwrap();
+}

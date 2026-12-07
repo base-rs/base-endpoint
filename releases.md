@@ -1,5 +1,9 @@
 # Releases
 
+## Unreleased
+
+- Add `WritableStream::finish`, a half-close that delivers accepted output and tells the peer no more follows while input keeps working, so that a server can linger before closing instead of having unread input reset its last response. Socket streams shut down their write direction, and the rustls duplex sends `close_notify` and then does the same. This requires `base-scheduler` 0.6.6, for `SocketStreamWriter::shutdown_write`.
+
 ## v0.4.1
 
 - Watch each TLS lane's cancellation, so its socket reads and writes share one registration rather than registering a listener for every record, which lowered client CPU per request over HTTPS by up to 3% in base-http's client benchmark. This requires `base-scheduler` 0.6.4, for `Cancellation::watch`. ([#15](https://github.com/base-rs/base-endpoint/pull/15))

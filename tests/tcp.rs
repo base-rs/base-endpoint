@@ -59,6 +59,9 @@ where
                 let mut reply = [0; 4];
                 socket.read_exact(&mut reply).unwrap();
                 assert_eq!(&reply, b"pong");
+                // The reply ends the output, and the server still reads.
+                assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+                socket.write_all(b"!").unwrap();
             });
             let (accepted, _) = scheduler
                 .socket_accept(&listeners[0], &never)
@@ -87,6 +90,8 @@ where
                     let mut reply = [0; 5];
                     socket.read_exact(&mut reply).unwrap();
                     assert_eq!(&reply, b"world");
+                    assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+                    socket.write_all(b"!").unwrap();
                 });
                 let connected = if hostname {
                     HostEndpoint::new("localhost", local.port())
@@ -148,6 +153,14 @@ async fn transfer(
         offset += count;
     }
     writer.flush(&never).await.unwrap();
+    // End the output, while input still arrives.
+    writer.finish(&never).await.unwrap();
+    let mut last = [0; 1];
+    let mut offset = 0;
+    while offset < 1 {
+        offset += reader.read_into(&mut last, &never).await.unwrap();
+    }
+    assert_eq!(&last, b"!");
     ReadableStream::close(reader).await.unwrap();
     WritableStream::close(writer).await.unwrap();
 }

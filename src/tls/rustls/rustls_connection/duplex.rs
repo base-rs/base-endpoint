@@ -55,10 +55,23 @@ struct State {
     failure: Option<Failure>,
     finished: bool,
     output_closed: bool,
+    // Whether close_notify has been queued, by `finish` or teardown.
+    close_notified: bool,
+    // The half-close `finish` requested, which the transmit lane performs.
+    shutdown: Shutdown,
     // Incremented by each immediate read; receive retries the socket at once
     // until it has seen no input for the latest request.
     immediate: u64,
 }
+// A writer's half-close: requested once its close_notify, issued as the given
+// ticket, is delivered, then performed by the transmit lane, which owns the
+// socket writer.
+enum Shutdown {
+    None,
+    Requested(u64),
+    Done(Result<(), Failure>),
+}
+
 struct Shared {
     state: Mutex<State>,
     writable: Event,
@@ -150,11 +163,38 @@ impl Shared {
             .get_or_insert_with(|| Failure::from_error(error));
         self.notify_all();
     }
+    // Wait until the transmit lane has delivered the output issued as `ticket`.
     async fn delivered(
         &self,
         transmitter: &IoProgress<'_>,
         ticket: u64,
         cancellation: &Cancellation,
+    ) -> OperationResult<()> {
+        self.until(transmitter, cancellation, |state| {
+            (state.delivered >= ticket).then_some(Ok(()))
+        })
+        .await
+    }
+
+    // Wait for the transmit lane to perform a requested half-close.
+    async fn shut_down(
+        &self,
+        transmitter: &IoProgress<'_>,
+        cancellation: &Cancellation,
+    ) -> OperationResult<()> {
+        self.until(transmitter, cancellation, |state| match &state.shutdown {
+            Shutdown::Done(result) => Some(result.clone().map_err(|failure| failure.error())),
+            _ => None,
+        })
+        .await
+    }
+
+    // Drive output until `outcome` reports one, a lane fails or supervision ends.
+    async fn until(
+        &self,
+        transmitter: &IoProgress<'_>,
+        cancellation: &Cancellation,
+        outcome: impl Fn(&State) -> Option<OperationResult<()>>,
     ) -> OperationResult<()> {
         loop {
             event_listener::listener!(self.writable => listener);
@@ -164,8 +204,8 @@ impl Shared {
                 if let Some(error) = &state.failure {
                     return Err(error.error());
                 }
-                if state.delivered >= ticket {
-                    return Ok(());
+                if let Some(result) = outcome(&state) {
+                    return result;
                 }
                 if state.finished {
                     return Err(closed());
@@ -372,6 +412,33 @@ impl WritableStream for EncryptedSocketStreamWriter<'_> {
             .delivered(&self.transmitter, ticket, cancellation)
             .await
     }
+    async fn finish(&mut self, cancellation: &Cancellation) -> OperationResult<()> {
+        if self.closed {
+            return Err(closed());
+        }
+        {
+            let mut state = lock(&self.shared.state);
+            if let Some(error) = &state.failure {
+                return Err(error.error());
+            }
+            if state.finished {
+                return Err(closed());
+            }
+            if matches!(state.shutdown, Shutdown::None) {
+                // Close the plaintext output and queue close_notify behind it;
+                // the transmit lane shuts the socket down once it is delivered.
+                // Teardown sends close_notify only after the application, which
+                // holds this writer, has returned.
+                state.output_closed = true;
+                state.close_notified = true;
+                state.tls.send_close_notify();
+                state.issued += 1;
+                state.shutdown = Shutdown::Requested(state.issued);
+            }
+        }
+        self.shared.transmit.wake();
+        self.shared.shut_down(&self.transmitter, cancellation).await
+    }
     async fn close(&mut self) -> io::Result<()> {
         self.closed = true;
         Ok(())
@@ -434,6 +501,8 @@ impl<C: Send + 'static> RustlsConnection<C> {
                     failure: None,
                     finished: false,
                     output_closed: false,
+                    close_notified: false,
+                    shutdown: Shutdown::None,
                     immediate: 0,
                 }),
                 writable: Event::new(),
@@ -494,8 +563,12 @@ impl<C: Send + 'static> RustlsConnection<C> {
                 if result.is_ok() && !stop.is_cancelled() {
                     let ticket = {
                         let mut state = lock(&shared.state);
-                        state.tls.send_close_notify();
-                        state.issued += 1;
+                        // A writer that finished its output has sent it already.
+                        if !state.close_notified {
+                            state.close_notified = true;
+                            state.tls.send_close_notify();
+                            state.issued += 1;
+                        }
                         state.issued
                     };
                     if let Err(error) = shared.delivered(&transmitter, ticket, &stop).await {
@@ -612,6 +685,11 @@ async fn receive<R: SocketStreamReader>(
     }
 }
 
+// Whether a requested half-close's close_notify has been delivered.
+fn shutdown_due(state: &State) -> bool {
+    matches!(state.shutdown, Shutdown::Requested(ticket) if state.delivered >= ticket)
+}
+
 async fn transmit<W: SocketStreamWriter>(
     shared: &Shared,
     writer: &mut W,
@@ -669,6 +747,13 @@ async fn transmit<W: SocketStreamWriter>(
             lock(&shared.state).delivered = ticket;
             dirty = false;
             shared.writable.notify(usize::MAX);
+        } else if shutdown_due(&lock(&shared.state)) {
+            // A failed half-close is reported to the writer that requested it,
+            // and leaves input working; the lane has nothing more to send. A
+            // cancelled lane stops at the top of its loop.
+            let result = writer.shutdown_write(cancellation).await;
+            lock(&shared.state).shutdown = Shutdown::Done(result.map_err(Failure::from_error));
+            shared.writable.notify(usize::MAX);
         } else {
             // Foreground output can poll this future while it is idle. Recheck
             // demand before waiting, so ordinary writes need no notification.
@@ -676,7 +761,8 @@ async fn transmit<W: SocketStreamWriter>(
                 shared.transmit.register(cx.waker());
                 cancellation.check()?;
                 let state = lock(&shared.state);
-                if state.tls.wants_write() || state.delivered < state.issued {
+                if state.tls.wants_write() || state.delivered < state.issued || shutdown_due(&state)
+                {
                     return Poll::Ready(Ok(()));
                 }
                 drop(state);
