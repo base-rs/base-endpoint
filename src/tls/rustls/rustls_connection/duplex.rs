@@ -542,11 +542,11 @@ impl<C: Send + 'static> RustlsConnection<C> {
                     &receive_stop,
                 )
                 .await;
-                if let Err(error) = result {
-                    if !receive_stop.is_cancelled() || receive_lifetime.is_cancelled() {
-                        receive_shared.fail(error);
-                        receive_stop.cancel();
-                    }
+                if let Err(error) = result
+                    && (!receive_stop.is_cancelled() || receive_lifetime.is_cancelled())
+                {
+                    receive_shared.fail(error);
+                    receive_stop.cancel();
                 }
                 SocketStreamReader::close(&mut reader).await
             }));
