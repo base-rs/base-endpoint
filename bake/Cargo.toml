@@ -5,5 +5,5 @@ edition = "2024"
 publish = false
 
 [dependencies]
-bake = ">=0.20"
+bake = ">=0.24"
 base-project = ">=0.1.8"
