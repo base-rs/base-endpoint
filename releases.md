@@ -1,9 +1,13 @@
 # Releases
 
-## Unreleased
+## v0.4.3
 
 - Add `WritableStream::write_vectored`, which accepts a prefix of several slices' bytes in one transfer, as `writev` does, so that a writer can send data from several places, such as HTTP/1 chunk framing around a body's data, without copying it together or making a system call for each. Socket streams forward to the scheduler's vectored write, taking up to 1024 slices at a time, and the rustls duplex encrypts the slices as one write. The default writes the first nonempty slice.
 - Declare Rust 1.88 as the minimum supported version in `rust-version`, the version the Bake development tooling requires: with an older version, Cargo's version-aware resolver selected two `bake` versions for the private task package, which then failed to build.
+- Add WritableStream::write_vectored, so that a writer can send data from several places in one transfer. ([#24](https://github.com/base-rs/base-endpoint/pull/24))
+- Update the task tooling to bake 0.25, bake-cargo 0.13.1, and base-project 0.1.16. ([#23](https://github.com/base-rs/base-endpoint/pull/23))
+- Run tasks with bake::main(), which reports errors through base-console. ([#22](https://github.com/base-rs/base-endpoint/pull/22))
+- Declare Rust 1.88 as the minimum supported version, as the Bake development tooling requires. ([#21](https://github.com/base-rs/base-endpoint/pull/21))
 
 ## v0.4.2
 
