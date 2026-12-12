@@ -150,6 +150,15 @@ fn streams_that_cannot_end_their_output_alone_report_it_unsupported() {
     let never = Cancellation::never();
     futures_lite::future::block_on(async {
         assert_eq!(stream.write(b"x", &never).await.unwrap(), 1);
+        // Without its own vectored write, a stream writes the first nonempty
+        // slice.
+        let slices = [
+            std::io::IoSlice::new(b""),
+            std::io::IoSlice::new(b"ab"),
+            std::io::IoSlice::new(b"c"),
+        ];
+        assert_eq!(stream.write_vectored(&slices, &never).await.unwrap(), 2);
+        assert_eq!(stream.write_vectored(&[], &never).await.unwrap(), 0);
         stream.flush(&never).await.unwrap();
         let error = stream.finish(&never).await.unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);

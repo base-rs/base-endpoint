@@ -849,6 +849,8 @@ fn duplex_directions_handle_empty_cancelled_closed_and_finished_operations() {
                 let never = Cancellation::never();
                 assert_eq!(reader.read_into(&mut [], &never).await?, 0);
                 assert_eq!(writer.write(&[], &never).await?, 0);
+                let empty = [std::io::IoSlice::new(&[]), std::io::IoSlice::new(&[])];
+                assert_eq!(writer.write_vectored(&empty, &never).await?, 0);
                 let cancelled = Cancellation::new();
                 cancelled.cancel();
                 assert!(is_cancelled(&reader.read_into(&mut [0], &cancelled).await));

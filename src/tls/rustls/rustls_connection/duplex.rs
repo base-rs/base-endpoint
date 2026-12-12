@@ -354,6 +354,17 @@ impl WritableStream for EncryptedSocketStreamWriter<'_> {
         buffer: &[u8],
         cancellation: &Cancellation,
     ) -> OperationResult<usize> {
+        self.write_vectored(&[io::IoSlice::new(buffer)], cancellation)
+            .await
+    }
+    /// Rustls encrypts the slices' bytes into records as one write would,
+    /// copying them as it does.
+    async fn write_vectored(
+        &mut self,
+        buffers: &[io::IoSlice<'_>],
+        cancellation: &Cancellation,
+    ) -> OperationResult<usize> {
+        let empty = buffers.iter().all(|buffer| buffer.is_empty());
         loop {
             event_listener::listener!(self.shared.writable => listener);
             cancellation.check()?;
@@ -370,8 +381,8 @@ impl WritableStream for EncryptedSocketStreamWriter<'_> {
                 }
                 // A full rustls buffer accepts zero bytes. Rustls reports only
                 // the connection's fatal error, never `WouldBlock`, from writes.
-                match state.tls.writer().write(buffer) {
-                    Ok(0) if !buffer.is_empty() => None,
+                match state.tls.writer().write_vectored(buffers) {
+                    Ok(0) if !empty => None,
                     Ok(count) => {
                         if count != 0 {
                             state.issued += 1;

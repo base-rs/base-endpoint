@@ -146,9 +146,20 @@ async fn transfer(
     // The peer sends nothing more until it has the reply.
     let error = reader.try_read_into(&mut [0]).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    // The reply's first byte goes alone, and the rest in two slices, as one
+    // transfer.
+    while writer.write(&reply[..1], &never).await.unwrap() == 0 {}
+    let reply = &reply[1..];
+    let (head, tail) = reply.split_at(reply.len() / 2);
     let mut offset = 0;
     while offset < reply.len() {
-        let count = writer.write(&reply[offset..], &never).await.unwrap();
+        let (first, second) = if offset < head.len() {
+            (&head[offset..], tail)
+        } else {
+            (&reply[offset..], &[][..])
+        };
+        let slices = [std::io::IoSlice::new(first), std::io::IoSlice::new(second)];
+        let count = writer.write_vectored(&slices, &never).await.unwrap();
         assert!(count > 0, "write made no progress");
         offset += count;
     }

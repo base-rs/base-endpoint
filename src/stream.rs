@@ -6,7 +6,10 @@
 //! These contracts describe one direction, independently of whether the transport encrypts its bytes. Scheduler stream handles forward directly into them. Packet transports keep their message boundaries and datagram metadata in separate packet capabilities rather than flattening packets into this interface, so not every endpoint connection is a stream.
 
 use base_scheduler::{Cancellation, OperationResult, SocketStreamReader, SocketStreamWriter};
-use std::{future::Future, io};
+use std::{
+    future::Future,
+    io::{self, IoSlice},
+};
 
 /// A sequential input direction. A nonempty read returns zero at EOF.
 /// Independent input and output directions must be able to make progress.
@@ -34,6 +37,24 @@ pub trait WritableStream: Send {
         buffer: &[u8],
         cancellation: &Cancellation,
     ) -> impl Future<Output = OperationResult<usize>> + Send;
+
+    /// Accept a possibly short prefix of the slices' bytes, taken in order as
+    /// one transfer where the transport can, as `writev` does, reporting
+    /// progress before another wait. The slices are not advanced: a short
+    /// count leaves them as they were, and the caller resumes after the bytes
+    /// accepted. Wrappers must forward this; the default writes the first
+    /// nonempty slice, which is correct but sends the others apart.
+    fn write_vectored(
+        &mut self,
+        buffers: &[IoSlice<'_>],
+        cancellation: &Cancellation,
+    ) -> impl Future<Output = OperationResult<usize>> + Send {
+        let buffer = buffers
+            .iter()
+            .find(|buffer| !buffer.is_empty())
+            .map_or(&[][..], |buffer| &**buffer);
+        self.write(buffer, cancellation)
+    }
 
     /// Deliver all previously accepted bytes, without closing the direction.
     fn flush(
@@ -93,6 +114,13 @@ impl<W: SocketStreamWriter> WritableStream for W {
         cancellation: &Cancellation,
     ) -> OperationResult<usize> {
         SocketStreamWriter::write(self, buffer, cancellation).await
+    }
+    async fn write_vectored(
+        &mut self,
+        buffers: &[IoSlice<'_>],
+        cancellation: &Cancellation,
+    ) -> OperationResult<usize> {
+        SocketStreamWriter::write_vectored(self, buffers, cancellation).await
     }
     async fn flush(&mut self, cancellation: &Cancellation) -> OperationResult<()> {
         SocketStreamWriter::flush(self, cancellation).await
