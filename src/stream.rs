@@ -42,8 +42,11 @@ pub trait WritableStream: Send {
     /// one transfer where the transport can, as `writev` does, reporting
     /// progress before another wait. The slices are not advanced: a short
     /// count leaves them as they were, and the caller resumes after the bytes
-    /// accepted. Wrappers must forward this; the default writes the first
-    /// nonempty slice, which is correct but sends the others apart.
+    /// accepted. A socket takes at most [`MAX_SLICES`] slices in one
+    /// transfer, leaving the rest as a short count does. When every slice is
+    /// empty, this returns zero, after any wait for output accepted before
+    /// it. Wrappers must forward this; the default writes the first nonempty
+    /// slice, which is correct but sends the others apart.
     fn write_vectored(
         &mut self,
         buffers: &[IoSlice<'_>],
@@ -107,6 +110,10 @@ impl<R: SocketStreamReader> ReadableStream for R {
     }
 }
 
+/// The most slices a socket takes in one vectored transfer, `IOV_MAX` on
+/// Linux and macOS, beyond which `writev` fails rather than writing less.
+pub const MAX_SLICES: usize = 1024;
+
 impl<W: SocketStreamWriter> WritableStream for W {
     async fn write(
         &mut self,
@@ -120,6 +127,7 @@ impl<W: SocketStreamWriter> WritableStream for W {
         buffers: &[IoSlice<'_>],
         cancellation: &Cancellation,
     ) -> OperationResult<usize> {
+        let buffers = &buffers[..buffers.len().min(MAX_SLICES)];
         SocketStreamWriter::write_vectored(self, buffers, cancellation).await
     }
     async fn flush(&mut self, cancellation: &Cancellation) -> OperationResult<()> {

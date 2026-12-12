@@ -354,11 +354,14 @@ impl WritableStream for EncryptedSocketStreamWriter<'_> {
         buffer: &[u8],
         cancellation: &Cancellation,
     ) -> OperationResult<usize> {
+        // A short count is allowed, and Windows takes a slice of at most
+        // `u32::MAX` bytes.
+        let buffer = &buffer[..buffer.len().min(u32::MAX as usize)];
         self.write_vectored(&[io::IoSlice::new(buffer)], cancellation)
             .await
     }
     /// Rustls encrypts the slices' bytes into records as one write would,
-    /// copying them as it does.
+    /// copying them, and collecting the slices, as it does.
     async fn write_vectored(
         &mut self,
         buffers: &[io::IoSlice<'_>],

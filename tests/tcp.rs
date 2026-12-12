@@ -148,7 +148,7 @@ async fn transfer(
     assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
     // The reply's first byte goes alone, and the rest in two slices, as one
     // transfer.
-    while writer.write(&reply[..1], &never).await.unwrap() == 0 {}
+    assert_eq!(writer.write(&reply[..1], &never).await.unwrap(), 1);
     let reply = &reply[1..];
     let (head, tail) = reply.split_at(reply.len() / 2);
     let mut offset = 0;
