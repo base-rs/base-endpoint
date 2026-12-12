@@ -228,7 +228,7 @@ checksum = "029955f4d9aaab2cddb9d338ff89e1e28526dbefea61837c1326dccaa36e57fb"
 
 [[package]]
 name = "base-endpoint"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "base-scheduler",
  "base-scheduler-native",
