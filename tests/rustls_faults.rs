@@ -784,6 +784,72 @@ fn duplex_continues_plaintext_buffered_by_sequential_reads() {
 }
 
 #[test]
+fn duplex_vectored_writes_accept_an_ordered_prefix_across_slices() {
+    let memory = Memory::default();
+    let mut peer = Peer::new();
+    let connection = connect(&memory, &mut peer);
+    memory.faults().write_blocked = true;
+    let handles: Handles<'_> = Mutex::new(None);
+    let slot = &handles;
+    let done = Cancellation::new();
+    let finished = &done;
+    let lifetime = Cancellation::never();
+    let mut supervised =
+        pin!(
+            connection.with_duplex(&memory, &lifetime, move |reader, writer| async move {
+                *slot.lock().unwrap() = Some((reader, writer));
+                finished.cancelled().await;
+                Ok::<_, OperationError>(())
+            },)
+        );
+    assert!(step(&memory, &mut peer, supervised.as_mut()).is_pending());
+    let (_reader, mut writer) = handles.lock().unwrap().take().unwrap();
+
+    // Patterned data in a short slice and a long one, written until rustls
+    // is full, so that an ordering or boundary error changes the bytes.
+    let data: Vec<u8> = (0..1024 * 1024).map(|index| (index % 251) as u8).collect();
+    let never = Cancellation::never();
+    let mut accepted = 0;
+    let mut crossed = false;
+    loop {
+        let (first, second) = data[accepted..].split_at(1000);
+        let slices = [
+            io::IoSlice::new(first),
+            io::IoSlice::new(&second[..64 * 1024]),
+        ];
+        let mut write = pin!(writer.write_vectored(&slices, &never));
+        match step(&memory, &mut peer, write.as_mut()) {
+            Poll::Ready(count) => {
+                let count = count.unwrap();
+                crossed |= count > first.len() && count < first.len() + 64 * 1024;
+                accepted += count;
+            }
+            Poll::Pending => break,
+        }
+        assert!(accepted < data.len() / 2, "rustls output must be bounded");
+    }
+    assert!(crossed, "a prefix ends inside the second slice");
+
+    // A full rustls waits, rather than reporting no progress, though the
+    // first slice is empty.
+    let slices = [
+        io::IoSlice::new(&[]),
+        io::IoSlice::new(&data[accepted..][..4]),
+    ];
+    {
+        let mut write = pin!(writer.write_vectored(&slices, &never));
+        assert!(step(&memory, &mut peer, write.as_mut()).is_pending());
+        memory.faults().write_blocked = false;
+        accepted += run(&memory, &mut peer, write).unwrap();
+    }
+
+    run(&memory, &mut peer, writer.flush(&never)).unwrap();
+    assert_eq!(peer.received, data[..accepted]);
+    done.cancel();
+    run(&memory, &mut peer, supervised).unwrap();
+}
+
+#[test]
 fn duplex_input_wakes_output_while_ciphertext_awaits_the_transport() {
     let memory = Memory::default();
     let mut peer = Peer::new();
@@ -849,6 +915,8 @@ fn duplex_directions_handle_empty_cancelled_closed_and_finished_operations() {
                 let never = Cancellation::never();
                 assert_eq!(reader.read_into(&mut [], &never).await?, 0);
                 assert_eq!(writer.write(&[], &never).await?, 0);
+                let empty = [std::io::IoSlice::new(&[]), std::io::IoSlice::new(&[])];
+                assert_eq!(writer.write_vectored(&empty, &never).await?, 0);
                 let cancelled = Cancellation::new();
                 cancelled.cancel();
                 assert!(is_cancelled(&reader.read_into(&mut [0], &cancelled).await));

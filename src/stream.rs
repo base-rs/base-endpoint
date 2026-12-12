@@ -6,7 +6,10 @@
 //! These contracts describe one direction, independently of whether the transport encrypts its bytes. Scheduler stream handles forward directly into them. Packet transports keep their message boundaries and datagram metadata in separate packet capabilities rather than flattening packets into this interface, so not every endpoint connection is a stream.
 
 use base_scheduler::{Cancellation, OperationResult, SocketStreamReader, SocketStreamWriter};
-use std::{future::Future, io};
+use std::{
+    future::Future,
+    io::{self, IoSlice},
+};
 
 /// A sequential input direction. A nonempty read returns zero at EOF.
 /// Independent input and output directions must be able to make progress.
@@ -34,6 +37,27 @@ pub trait WritableStream: Send {
         buffer: &[u8],
         cancellation: &Cancellation,
     ) -> impl Future<Output = OperationResult<usize>> + Send;
+
+    /// Accept a possibly short prefix of the slices' bytes, taken in order as
+    /// one transfer where the transport can, as `writev` does, reporting
+    /// progress before another wait. The slices are not advanced: a short
+    /// count leaves them as they were, and the caller resumes after the bytes
+    /// accepted. A socket may take only some of many slices in one transfer,
+    /// currently 1024, leaving the rest as a short count does. Zero means
+    /// every slice is empty, returned after any wait for output accepted
+    /// before it. Wrappers must forward this; the default writes the first nonempty
+    /// slice, which is correct but sends the others apart.
+    fn write_vectored(
+        &mut self,
+        buffers: &[IoSlice<'_>],
+        cancellation: &Cancellation,
+    ) -> impl Future<Output = OperationResult<usize>> + Send {
+        let buffer = buffers
+            .iter()
+            .find(|buffer| !buffer.is_empty())
+            .map_or(&[][..], |buffer| &**buffer);
+        self.write(buffer, cancellation)
+    }
 
     /// Deliver all previously accepted bytes, without closing the direction.
     fn flush(
@@ -86,6 +110,10 @@ impl<R: SocketStreamReader> ReadableStream for R {
     }
 }
 
+// The most slices a socket takes in one vectored transfer, `IOV_MAX` on Linux
+// and macOS, beyond which `sendmsg` fails rather than sending less.
+const MAX_SLICES: usize = 1024;
+
 impl<W: SocketStreamWriter> WritableStream for W {
     async fn write(
         &mut self,
@@ -93,6 +121,21 @@ impl<W: SocketStreamWriter> WritableStream for W {
         cancellation: &Cancellation,
     ) -> OperationResult<usize> {
         SocketStreamWriter::write(self, buffer, cancellation).await
+    }
+    async fn write_vectored(
+        &mut self,
+        buffers: &[IoSlice<'_>],
+        cancellation: &Cancellation,
+    ) -> OperationResult<usize> {
+        // Empty slices first take none of the cap, so a transfer of any
+        // nonempty input makes progress.
+        let start = buffers
+            .iter()
+            .position(|buffer| !buffer.is_empty())
+            .unwrap_or(buffers.len());
+        let buffers = &buffers[start..];
+        let buffers = &buffers[..buffers.len().min(MAX_SLICES)];
+        SocketStreamWriter::write_vectored(self, buffers, cancellation).await
     }
     async fn flush(&mut self, cancellation: &Cancellation) -> OperationResult<()> {
         SocketStreamWriter::flush(self, cancellation).await

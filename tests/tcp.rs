@@ -146,9 +146,29 @@ async fn transfer(
     // The peer sends nothing more until it has the reply.
     let error = reader.try_read_into(&mut [0]).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    // The reply's first byte goes alone.
+    assert_eq!(writer.write(&reply[..1], &never).await.unwrap(), 1);
+    // The second goes among more slices than a socket takes at once: the
+    // empty slices leading take none of them, and the rest are left, as a
+    // short count.
+    let empty = vec![std::io::IoSlice::new(&[]); 1100];
+    let mut slices = empty.clone();
+    slices.push(std::io::IoSlice::new(&reply[1..2]));
+    slices.extend(empty);
+    slices.push(std::io::IoSlice::new(&reply[2..]));
+    assert_eq!(writer.write_vectored(&slices, &never).await.unwrap(), 1);
+    // The rest goes in two slices, as one transfer.
+    let reply = &reply[2..];
+    let (head, tail) = reply.split_at(reply.len() / 2);
     let mut offset = 0;
     while offset < reply.len() {
-        let count = writer.write(&reply[offset..], &never).await.unwrap();
+        let (first, second) = if offset < head.len() {
+            (&head[offset..], tail)
+        } else {
+            (&reply[offset..], &[][..])
+        };
+        let slices = [std::io::IoSlice::new(first), std::io::IoSlice::new(second)];
+        let count = writer.write_vectored(&slices, &never).await.unwrap();
         assert!(count > 0, "write made no progress");
         offset += count;
     }

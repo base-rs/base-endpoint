@@ -742,8 +742,17 @@ fn duplex_stream_interoperates_with_blocking_peer_under_backpressure() {
                                     let data = vec![b'x'; 1024 * 1024];
                                     let mut remaining = data.as_slice();
                                     while !remaining.is_empty() {
-                                        let count =
-                                            writer.write(remaining, &Cancellation::never()).await?;
+                                        // Two slices at a time, which rustls
+                                        // takes as one write.
+                                        let (first, second) =
+                                            remaining.split_at(remaining.len() / 2);
+                                        let slices = [
+                                            std::io::IoSlice::new(first),
+                                            std::io::IoSlice::new(second),
+                                        ];
+                                        let count = writer
+                                            .write_vectored(&slices, &Cancellation::never())
+                                            .await?;
                                         assert_ne!(count, 0);
                                         remaining = &remaining[count..];
                                     }
