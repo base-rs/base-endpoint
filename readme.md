@@ -67,6 +67,12 @@ Prepare a release with `cargo bake cargo:release:patch` (or `minor`, `major`, or
 
 See [releases.md](releases.md) for the full release history.
 
+### v0.4.4
+
+- The rustls duplex's teardown now waits only for a `close_notify` it sends itself. When the writer has already queued one with `finish`, the application owns that wait: if it returns before the half-close completes, as a server does when its linger time passes with a client that has stopped reading, teardown cancels the lanes and closes the socket, discarding the ciphertext the socket has not accepted, which can include the end of earlier output, such as a response's tail, as well as `close_notify`, and `with_duplex` still reports the application's result. Previously teardown waited for that `close_notify` until it was delivered or the duplex's cancellation was cancelled. This narrows `finish`'s guarantee that an abandoned half-close completes in the background: it now does so only while the application runs, so an application that needs its output and `close_notify` delivered awaits `finish` to completion. The [design](design/tls-close-bound.md) records the options and decisions.
+- Update yanked serde and pin-project-lite lockfile entries to releases that are not yanked. ([#27](https://github.com/base-rs/base-endpoint/pull/27))
+- Bound the TLS duplex's close by its writer's finish, so that teardown does not wait again for a close_notify the application gave up on. ([#26](https://github.com/base-rs/base-endpoint/pull/26))
+
 ### v0.4.3
 
 - Add `WritableStream::write_vectored`, which accepts a prefix of several slices' bytes in one transfer, as `writev` does, so that a writer can send data from several places, such as HTTP/1 chunk framing around a body's data, without copying it together or making a system call for each. Socket streams forward to the scheduler's vectored write, taking up to 1024 slices at a time, and the rustls duplex encrypts the slices as one write. The default writes the first nonempty slice.
@@ -79,10 +85,6 @@ See [releases.md](releases.md) for the full release history.
 ### v0.4.2
 
 - Add `WritableStream::finish`, a half-close that delivers accepted output and tells the peer no more follows while input keeps working, so that a server can linger before closing instead of having unread input reset its last response. Socket streams shut down their write direction, and the rustls duplex sends `close_notify` and then does the same. This requires `base-scheduler` 0.6.6, for `SocketStreamWriter::shutdown_write`.
-
-### v0.4.1
-
-- Watch each TLS lane's cancellation, so its socket reads and writes share one registration rather than registering a listener for every record, which lowered client CPU per request over HTTPS by up to 3% in base-http's client benchmark. This requires `base-scheduler` 0.6.4, for `Cancellation::watch`. ([#15](https://github.com/base-rs/base-endpoint/pull/15))
 
 <!-- bake-readme:releases:end -->
 
