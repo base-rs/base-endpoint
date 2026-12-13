@@ -427,10 +427,20 @@ impl WritableStream for EncryptedSocketStreamWriter<'_> {
     /// Over TLS, close the plaintext output, send `close_notify`, then shut
     /// down the socket's write direction once it is delivered. A call that is
     /// already cancelled changes nothing. Once `close_notify` is queued,
-    /// cancelling stops only the wait: output stays closed, the half-close
-    /// completes in the background, and a later call reports its outcome. A
-    /// failed half-close is reported only to `finish`, not by
+    /// cancelling or dropping the call stops only the wait: output stays
+    /// closed, the half-close continues in the background while the
+    /// application runs, and a later call reports its outcome. A failed
+    /// half-close is reported only to `finish`, not by
     /// [`with_duplex`](RustlsConnection::with_duplex), and input keeps working.
+    ///
+    /// This is the only wait for this `close_notify`: teardown does not wait
+    /// for it again. If the application returns with the half-close unfinished,
+    /// as when it abandoned this wait at a timeout, teardown discards the
+    /// ciphertext the socket has not accepted, which can include the end of
+    /// earlier output as well as `close_notify`, and closes. The peer then
+    /// receives a prefix of the output, without `close_notify`. Await `finish`
+    /// to completion before returning to have the output and `close_notify`
+    /// delivered.
     async fn finish(&mut self, cancellation: &Cancellation) -> OperationResult<()> {
         cancellation.check()?;
         if self.closed {
@@ -447,7 +457,8 @@ impl WritableStream for EncryptedSocketStreamWriter<'_> {
             if matches!(state.shutdown, Shutdown::None) {
                 // Close the plaintext output and queue close_notify behind it;
                 // the transmit lane shuts the socket down once it is delivered.
-                // Teardown sends close_notify only when this has not.
+                // Teardown sends close_notify only when this has not, and
+                // waits only for one it sends.
                 state.output_closed = true;
                 state.tls.send_close_notify();
                 state.issued += 1;
@@ -468,9 +479,15 @@ impl<C: Send + 'static> RustlsConnection<C> {
     /// writes drive retained I/O futures directly; this future supervises
     /// control output and joins persistent scheduler lanes. No task is spawned.
     ///
-    /// On successful application completion, send close_notify. On failure or
-    /// cancellation, abort pending I/O. Every path joins lane retirement and
-    /// consumes the socket before returning; dropping this future is not a join.
+    /// On successful application completion, send `close_notify` and wait for
+    /// it, and the output before it, to be delivered, bounded only by
+    /// `cancellation`. If the writer has already queued `close_notify` with
+    /// [`finish`](WritableStream::finish), teardown sends none and does not
+    /// wait: a half-close the application left unfinished is abandoned, its
+    /// unsent ciphertext discarded, and the result is still the application's.
+    /// On failure or cancellation, abort pending I/O. Every path joins lane
+    /// retirement and consumes the socket before returning; dropping this
+    /// future is not a join.
     pub async fn with_duplex<'scope, S, F, Fut, T, E>(
         self,
         scheduler: &'scope S,
@@ -580,14 +597,19 @@ impl<C: Send + 'static> RustlsConnection<C> {
                 if result.is_ok() && !stop.is_cancelled() {
                     let ticket = {
                         let mut state = lock(&shared.state);
-                        // A writer that finished its output has sent it already.
+                        // A writer that finished its output owns the wait for
+                        // its close_notify; one that abandoned it gave up.
                         if matches!(state.shutdown, Shutdown::None) {
                             state.tls.send_close_notify();
                             state.issued += 1;
+                            Some(state.issued)
+                        } else {
+                            None
                         }
-                        state.issued
                     };
-                    if let Err(error) = shared.delivered(&transmitter, ticket, &stop).await {
+                    if let Some(ticket) = ticket
+                        && let Err(error) = shared.delivered(&transmitter, ticket, &stop).await
+                    {
                         // A lane failure cancels supervision; report its cause.
                         let failure = lock(&shared.state).failure.clone();
                         result = Err(E::from(failure.map_or(error, |failure| failure.error())));

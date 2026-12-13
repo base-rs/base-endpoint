@@ -60,6 +60,8 @@ struct Faults {
     // on cached readiness does; immediate reads still reach it.
     read_stalled: bool,
     writer_close_error: bool,
+    // The writer shuts down its direction rather than reporting `Unsupported`.
+    shutdown_supported: bool,
     socket_close_error: bool,
     cancel_on_write: Option<Cancellation>,
     cancel_on_flush: Option<Cancellation>,
@@ -278,6 +280,14 @@ impl<B: IoBuf> SocketStreamWriter for Writer<'_, B> {
         _: &Cancellation,
     ) -> (OperationResult<usize>, S) {
         unreachable!("TLS uses borrowed writes")
+    }
+
+    async fn shutdown_write(&mut self, _: &Cancellation) -> OperationResult<()> {
+        if !self.memory.faults().shutdown_supported {
+            return Err(failure(ErrorKind::Unsupported));
+        }
+        self.memory.outbound.lock().unwrap().closed = true;
+        Ok(())
     }
 
     async fn close(&mut self) -> io::Result<()> {
@@ -504,6 +514,11 @@ fn io_kind(error: &OperationError) -> ErrorKind {
         OperationError::Io(error) => error.kind(),
         OperationError::Cancelled(_) => panic!("expected an I/O error, got cancellation"),
     }
+}
+
+// Whether the peer has read the client's authenticated close_notify.
+fn peer_read_close_notify(peer: &mut Peer) -> bool {
+    matches!(peer.tls.reader().read(&mut [0; 1]), Ok(0))
 }
 
 fn is_cancelled<T>(result: &OperationResult<T>) -> bool {
@@ -1418,4 +1433,124 @@ fn duplex_finish_reports_a_transport_that_cannot_end_its_output() {
         ),
     );
     result.unwrap();
+}
+
+#[test]
+fn duplex_teardown_waits_for_the_close_notify_it_sends() {
+    let memory = Memory::default();
+    let mut peer = Peer::new();
+    let connection = connect(&memory, &mut peer);
+    memory.faults().write_blocked = true;
+    let lifetime = Cancellation::never();
+    let supervised = connection.with_duplex(&memory, &lifetime, |_reader, mut writer| async move {
+        assert_eq!(writer.write(b"data", &Cancellation::never()).await?, 4);
+        Ok::<_, OperationError>(())
+    });
+    let mut supervised = pin!(supervised);
+    // The application has returned; teardown waits for its close_notify.
+    stall(&memory, &mut peer, supervised.as_mut());
+    assert_eq!(memory.closes(), 0);
+    memory.faults().write_blocked = false;
+    run(&memory, &mut peer, supervised).unwrap();
+    assert_eq!(peer.received, b"data");
+    assert!(peer_read_close_notify(&mut peer));
+    assert_eq!(memory.closes(), 1);
+}
+
+#[test]
+fn duplex_finish_awaited_to_completion_ends_output_before_teardown() {
+    let memory = Memory::default();
+    let mut peer = Peer::new();
+    let connection = connect(&memory, &mut peer);
+    {
+        let mut faults = memory.faults();
+        faults.write_blocked = true;
+        faults.shutdown_supported = true;
+    }
+    let lifetime = Cancellation::never();
+    let supervised = connection.with_duplex(&memory, &lifetime, |_reader, mut writer| async move {
+        let never = Cancellation::never();
+        assert_eq!(writer.write(b"data", &never).await?, 4);
+        writer.finish(&never).await?;
+        Ok::<_, OperationError>(())
+    });
+    let mut supervised = pin!(supervised);
+    // The application waits in `finish` for its close_notify.
+    stall(&memory, &mut peer, supervised.as_mut());
+    assert!(!memory.outbound.lock().unwrap().closed);
+    memory.faults().write_blocked = false;
+    run(&memory, &mut peer, supervised).unwrap();
+    assert_eq!(peer.received, b"data");
+    assert!(peer_read_close_notify(&mut peer));
+    assert!(memory.outbound.lock().unwrap().closed);
+    assert_eq!(memory.closes(), 1);
+}
+
+#[test]
+fn duplex_teardown_discards_a_close_notify_whose_finish_was_abandoned() {
+    let memory = Memory::default();
+    let mut peer = Peer::new();
+    let connection = connect(&memory, &mut peer);
+    memory.faults().write_blocked = true;
+    let lifetime = Cancellation::never();
+    let result = run(
+        &memory,
+        &mut peer,
+        connection.with_duplex(&memory, &lifetime, |_reader, mut writer| async move {
+            let never = Cancellation::never();
+            assert_eq!(writer.write(b"data", &never).await?, 4);
+            // Abandon the wait, as a timeout around `finish` does.
+            {
+                let mut finish = pin!(writer.finish(&never));
+                poll_fn(|cx| {
+                    assert!(finish.as_mut().poll(cx).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+            }
+            Ok::<_, OperationError>(())
+        }),
+    );
+    // Teardown cancels the lanes and closes the socket, discarding the
+    // ciphertext the transport has not accepted, and still reports success.
+    result.unwrap();
+    assert_eq!(memory.closes(), 1);
+    assert!(peer.received.is_empty());
+    assert!(!peer_read_close_notify(&mut peer));
+}
+
+#[test]
+fn duplex_teardown_after_an_abandoned_finish_leaves_the_peer_a_prefix() {
+    let memory = Memory::default();
+    let mut peer = Peer::new();
+    let connection = connect(&memory, &mut peer);
+    let lifetime = Cancellation::never();
+    let transport = &memory;
+    let result = run(
+        &memory,
+        &mut peer,
+        connection.with_duplex(&memory, &lifetime, |_reader, mut writer| async move {
+            let never = Cancellation::never();
+            assert_eq!(writer.write(b"head", &never).await?, 4);
+            writer.flush(&never).await?;
+            // The peer stops reading part way through the output.
+            transport.faults().write_blocked = true;
+            assert_eq!(writer.write(b"tail", &never).await?, 4);
+            {
+                let mut finish = pin!(writer.finish(&never));
+                poll_fn(|cx| {
+                    assert!(finish.as_mut().poll(cx).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+            }
+            Ok::<_, OperationError>(())
+        }),
+    );
+    // The output is cut short without close_notify, and teardown still
+    // reports the application's success.
+    result.unwrap();
+    assert_eq!(memory.closes(), 1);
+    assert_eq!(peer.received, b"head");
+    assert!(!peer_read_close_notify(&mut peer));
 }
