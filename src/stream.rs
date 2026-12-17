@@ -112,7 +112,7 @@ impl<R: SocketStreamReader> ReadableStream for R {
 
 // The most slices a socket takes in one vectored transfer, `IOV_MAX` on Linux
 // and macOS, beyond which `sendmsg` fails rather than sending less.
-const MAX_SLICES: usize = 1024;
+const SLICE_COUNT_LIMIT: usize = 1024;
 
 impl<W: SocketStreamWriter> WritableStream for W {
     async fn write(
@@ -134,7 +134,7 @@ impl<W: SocketStreamWriter> WritableStream for W {
             .position(|buffer| !buffer.is_empty())
             .unwrap_or(buffers.len());
         let buffers = &buffers[start..];
-        let buffers = &buffers[..buffers.len().min(MAX_SLICES)];
+        let buffers = &buffers[..buffers.len().min(SLICE_COUNT_LIMIT)];
         SocketStreamWriter::write_vectored(self, buffers, cancellation).await
     }
     async fn flush(&mut self, cancellation: &Cancellation) -> OperationResult<()> {
