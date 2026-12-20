@@ -21,8 +21,8 @@ use base_endpoint::{
 use base_scheduler::{
     BufferLease, BufferPoolOptions, BufferPooling, Cancellation, Cancelled, HeapBufferPool, IoBuf,
     IoBufSequence, IoBufSequenceMut, OperationError, OperationResult, SocketClose, SocketOperation,
-    SocketRecvFlags, SocketRecvResult, SocketSendFlags, SocketStreamReader, SocketStreamReading,
-    SocketStreamWriter, SocketStreamWriting,
+    SocketReceiveFlags, SocketReceiveResult, SocketSendFlags, SocketStreamReader,
+    SocketStreamReading, SocketStreamWriter, SocketStreamWriting,
 };
 use rustls::{
     ClientConfig, RootCertStore, ServerConfig, ServerConnection,
@@ -166,18 +166,18 @@ impl SocketStreamReader for Reader<'_> {
     async fn read_vectored_with_flags(
         &mut self,
         _: &mut [IoSliceMut<'_>],
-        _: SocketRecvFlags,
+        _: SocketReceiveFlags,
         _: &Cancellation,
-    ) -> OperationResult<SocketRecvResult> {
+    ) -> OperationResult<SocketReceiveResult> {
         unreachable!("TLS uses borrowed reads")
     }
 
     async fn read_owned_vectored<B: IoBufSequenceMut>(
         &mut self,
         _: B,
-        _: SocketRecvFlags,
+        _: SocketReceiveFlags,
         _: &Cancellation,
-    ) -> (OperationResult<SocketRecvResult>, B) {
+    ) -> (OperationResult<SocketReceiveResult>, B) {
         unreachable!("TLS uses borrowed reads")
     }
 
