@@ -61,9 +61,10 @@ fn configs(tls12: bool) -> (Arc<ClientConfig>, Arc<ServerConfig>) {
 
 fn native() -> NativeScheduler {
     NativeScheduler::with_options(NativeOptions {
-        workers: 2,
-        threads: 2,
-        capacity: 32,
+        worker_count: 2,
+        blocking_operation_thread_count: 2,
+        // The former capacity less the threads, as capacity counted running operations too.
+        blocking_operation_queue_length_limit: 30,
         ..Default::default()
     })
     .unwrap()
@@ -977,7 +978,7 @@ fn duplex_immediate_reads_reach_the_transport_without_waiting() {
     use base_scheduler::Spawn;
     // One worker, kept busy below, publishes no readiness to the receive lane.
     let scheduler = NativeScheduler::with_options(NativeOptions {
-        workers: 1,
+        worker_count: 1,
         ..Default::default()
     })
     .unwrap();

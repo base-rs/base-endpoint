@@ -188,9 +188,10 @@ async fn transfer(
 #[test]
 fn native_scheduler_tcp_establishment_and_io() {
     let scheduler = NativeScheduler::with_options(NativeOptions {
-        workers: 2,
-        threads: 2,
-        capacity: 16,
+        worker_count: 2,
+        blocking_operation_thread_count: 2,
+        // The former capacity less the threads, as capacity counted running operations too.
+        blocking_operation_queue_length_limit: 14,
         ..Default::default()
     })
     .unwrap();
