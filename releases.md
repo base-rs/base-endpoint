@@ -1,5 +1,15 @@
 # Releases
 
+## v0.6.0
+
+**Breaking changes**
+
+- base-endpoint requires base-scheduler 0.8, and base-scheduler-native and base-scheduler-tokio 0.8 for its tests, and its endpoints, connections and TLS take and return base-scheduler 0.8's types, so a crate using base-scheduler directly moves to 0.8 with it; base-scheduler 0.8's release notes describe its changes. ([#32](https://github.com/base-rs/base-endpoint/pull/32))
+
+**Changes**
+
+- Require base-scheduler 0.8, whose owned-I/O traits and pool storage come from base-buffer 0.4. ([#32](https://github.com/base-rs/base-endpoint/pull/32))
+
 ## v0.5.0
 
 **Breaking changes**
