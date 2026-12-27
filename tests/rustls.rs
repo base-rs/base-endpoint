@@ -31,6 +31,11 @@ use std::{
     time::Duration,
 };
 
+// Configurations name their crypto provider: the workspace build also enables rustls's ring feature, through the task tooling, and with two provider features rustls cannot choose a default.
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
+
 fn identity() -> (CertificateDer<'static>, PrivatePkcs8KeyDer<'static>) {
     let identity =
         rcgen::generate_simple_self_signed(vec!["localhost".into(), "127.0.0.1".into()]).unwrap();
@@ -49,10 +54,14 @@ fn configs(tls12: bool) -> (Arc<ClientConfig>, Arc<ServerConfig>) {
     } else {
         &[&rustls::version::TLS13][..]
     };
-    let mut client = ClientConfig::builder_with_protocol_versions(versions)
+    let mut client = ClientConfig::builder_with_provider(provider())
+        .with_protocol_versions(versions)
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
-    let mut server = ServerConfig::builder_with_protocol_versions(versions)
+    let mut server = ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(versions)
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![cert], key.into())
         .unwrap();
@@ -573,7 +582,7 @@ fn disabled_verification_still_checks_tls12_and_tls13_handshake_signatures() {
             let mut client_config = rustls::ClientConfig::clone(
                 &base_endpoint::tls::rustls::client_config(
                     &Configuration::new().with_verification(Verification::None),
-                    Arc::new(rustls::crypto::ring::default_provider()),
+                    provider(),
                 )
                 .unwrap(),
             );
@@ -625,7 +634,7 @@ fn configurations_compile_only_for_providers_that_support_a_safe_protocol_versio
     .unwrap();
     let provider = Arc::new(rustls::crypto::CryptoProvider {
         cipher_suites: Vec::new(),
-        ..rustls::crypto::ring::default_provider()
+        ..rustls::crypto::aws_lc_rs::default_provider()
     });
     let configuration = Configuration::new()
         .with_identity(identity)
@@ -866,16 +875,23 @@ fn supplied_rustls_configuration_supports_mutual_tls_and_no_alpn() {
         let (client_cert, client_key) = identity();
         let mut client_roots = RootCertStore::empty();
         client_roots.add(server_cert.clone()).unwrap();
-        let client_config = ClientConfig::builder()
+        let client_config = ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_root_certificates(client_roots)
             .with_client_auth_cert(vec![client_cert.clone()], client_key.into())
             .unwrap();
         let mut server_roots = RootCertStore::empty();
         server_roots.add(client_cert).unwrap();
-        let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(server_roots))
-            .build()
-            .unwrap();
-        let server_config = ServerConfig::builder()
+        let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+            Arc::new(server_roots),
+            provider(),
+        )
+        .build()
+        .unwrap();
+        let server_config = ServerConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_client_cert_verifier(verifier)
             .with_single_cert(vec![server_cert], server_key.into())
             .unwrap();

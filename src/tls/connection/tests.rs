@@ -5,6 +5,7 @@ use super::*;
 use base_scheduler::{IoBufSequence, OperationError, SocketSendFlags};
 use futures_lite::future::block_on;
 use std::io::IoSlice;
+use std::sync::Arc;
 
 #[derive(Default)]
 struct ShortWriter {
@@ -78,11 +79,15 @@ impl SocketStreamWriter for ShortWriter {
 }
 
 fn client_state() -> ::rustls::Connection {
-    let config = ::rustls::ClientConfig::builder()
-        .with_root_certificates(::rustls::RootCertStore::empty())
-        .with_no_client_auth();
+    let config = ::rustls::ClientConfig::builder_with_provider(Arc::new(
+        ::rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(::rustls::RootCertStore::empty())
+    .with_no_client_auth();
     ::rustls::ClientConnection::new(
-        std::sync::Arc::new(config),
+        Arc::new(config),
         ::rustls::pki_types::ServerName::try_from("localhost").unwrap(),
     )
     .unwrap()

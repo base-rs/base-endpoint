@@ -108,9 +108,13 @@ impl SocketStreamWriter for Recording {
 
 #[test]
 fn output_rustls_queues_after_a_half_close_is_discarded() {
-    let config = ::rustls::ClientConfig::builder()
-        .with_root_certificates(::rustls::RootCertStore::empty())
-        .with_no_client_auth();
+    let config = ::rustls::ClientConfig::builder_with_provider(Arc::new(
+        ::rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(::rustls::RootCertStore::empty())
+    .with_no_client_auth();
     // A fresh client wants to write its hello, standing in for any record
     // rustls queues after close_notify, such as an alert answering a peer.
     let tls: ::rustls::Connection = ::rustls::ClientConnection::new(

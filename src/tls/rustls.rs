@@ -8,7 +8,7 @@
 //! use std::sync::Arc;
 //!
 //! fn acceptor(identity: Identity) -> std::io::Result<Acceptor> {
-//!     let provider = Arc::new(rustls::crypto::ring::default_provider());
+//!     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
 //!     let mut config = rustls::server_config(&Configuration::new().with_identity(identity), provider)?;
 //!     config.max_early_data_size = 16 * 1024;
 //!     Ok(Acceptor::from_rustls(Arc::new(config)))

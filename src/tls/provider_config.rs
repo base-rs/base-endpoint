@@ -24,11 +24,11 @@ use ::rustls::{
 use rustls_native_certs::CertificateResult;
 use std::{io, sync::Arc};
 
-/// The crypto provider that [`Connector::new`](super::Connector::new) and [`Acceptor::new`](super::Acceptor::new) use: the process default if the application installed one, otherwise rustls's ring provider. Unlike `ClientConfig::builder`, this installs nothing and never panics.
+/// The crypto provider that [`Connector::new`](super::Connector::new) and [`Acceptor::new`](super::Acceptor::new) use: the process default if the application installed one, otherwise rustls's aws-lc-rs provider. Unlike `ClientConfig::builder`, this installs nothing and never panics.
 pub(super) fn default_provider() -> Arc<CryptoProvider> {
     CryptoProvider::get_default()
         .cloned()
-        .unwrap_or_else(|| Arc::new(::rustls::crypto::ring::default_provider()))
+        .unwrap_or_else(|| Arc::new(::rustls::crypto::aws_lc_rs::default_provider()))
 }
 
 /// Compile `configuration` into a rustls client configuration using `provider`, with TLS 1.2 and 1.3 and no ALPN protocols. The system's certificates are read now, if the trust store includes them.

@@ -397,16 +397,25 @@ static IDENTITY: LazyLock<Identity> = LazyLock::new(|| {
     }
 });
 
+// Configurations name their crypto provider: the workspace build also enables rustls's ring feature, through the task tooling, and with two provider features rustls cannot choose a default.
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
+
 fn client_config() -> ClientConfig {
     let mut roots = RootCertStore::empty();
     roots.add(IDENTITY.certificate.clone()).unwrap();
-    ClientConfig::builder()
+    ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth()
 }
 
 fn server_config() -> ServerConfig {
-    ServerConfig::builder()
+    ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(
             vec![IDENTITY.certificate.clone()],

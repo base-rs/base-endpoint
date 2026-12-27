@@ -282,6 +282,39 @@ fn the_system_store_does_not_trust_a_self_signed_server() {
     .unwrap();
 }
 
+/// The contents of the DER element at the start of `der`, and what follows it. Handles only the tags and lengths an EC PKCS#8 key uses.
+fn element(der: &[u8]) -> (&[u8], &[u8]) {
+    let (length, start) = match der[1] {
+        short @ ..=0x7f => (usize::from(short), 2),
+        0x81 => (usize::from(der[2]), 3),
+        long => panic!("unexpected DER length form {long:#x}"),
+    };
+    (&der[start..start + length], &der[start + length..])
+}
+
+/// The SEC1 `ECPrivateKey` that a PKCS#8 `PrivateKeyInfo` for an EC key wraps: its third element, an octet string.
+fn sec1_of(pkcs8: &[u8]) -> Vec<u8> {
+    let (info, _) = element(pkcs8);
+    let (_version, rest) = element(info);
+    let (_algorithm, rest) = element(rest);
+    assert_eq!(rest[0], 0x04, "the private key is an octet string");
+    element(rest).0.to_vec()
+}
+
+#[test]
+fn a_sec1_key_serves_handshakes() {
+    let party = Party::new(&["localhost"]);
+    let pkcs8 = party.identity().key().as_der().to_vec();
+    let sec1 = PrivateKey::from_der(KeyFormat::Sec1, sec1_of(&pkcs8));
+    let identity = Identity::new(party.identity().chain().to_vec(), sec1).unwrap();
+    let acceptor = Acceptor::new(&Configuration::new().with_identity(identity)).unwrap();
+    let connector =
+        Connector::new(&Configuration::new().with_trust_store(party.trust_store())).unwrap();
+    let (client, server) = handshake(&connector, &acceptor, "localhost");
+    client.unwrap();
+    server.unwrap();
+}
+
 fn kind<T>(result: std::io::Result<T>) -> ErrorKind {
     result.map(drop).unwrap_err().kind()
 }
@@ -335,15 +368,14 @@ fn incomplete_or_inconsistent_configurations_fail_when_the_provider_is_built() {
         ErrorKind::InvalidInput
     );
 
-    // The key's format is passed to the provider: a PKCS#8 key read as PKCS#1 or SEC1 is unusable.
-    for format in [KeyFormat::Pkcs1, KeyFormat::Sec1] {
-        let relabelled = PrivateKey::from_der(format, party.identity().key().as_der().to_vec());
-        let identity = Identity::new(party.identity().chain().to_vec(), relabelled).unwrap();
-        assert_eq!(
-            kind(Acceptor::new(&Configuration::new().with_identity(identity))),
-            ErrorKind::InvalidInput
-        );
-    }
+    // The key's format is passed to the provider: a PKCS#8 key read as PKCS#1 is unusable. (Read as SEC1, aws-lc-rs parses it as either, so only PKCS#1 shows this with every provider.)
+    let relabelled =
+        PrivateKey::from_der(KeyFormat::Pkcs1, party.identity().key().as_der().to_vec());
+    let identity = Identity::new(party.identity().chain().to_vec(), relabelled).unwrap();
+    assert_eq!(
+        kind(Acceptor::new(&Configuration::new().with_identity(identity))),
+        ErrorKind::InvalidInput
+    );
 
     // A trusted certificate is parsed when the provider is built.
     let garbage = TrustStore::new(vec![Certificate::from_der(&b"garbage"[..])]).unwrap();

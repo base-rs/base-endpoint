@@ -14,7 +14,7 @@ The user asked that base-endpoint "should not expose that we depend on any parti
 
 ## Scope
 
-`base_endpoint::tls` with each feature set: the configuration types, the TLS traits, the default `Connector`, `Acceptor` and `Connection`, their duplex reader and writer, and the `tls::rustls` module. Not in scope: which crypto implementation the default provider uses, or how a provider built with the `rustls` feature is configured.
+`base_endpoint::tls` with each feature set: the configuration types, the TLS traits, the default `Connector`, `Acceptor` and `Connection`, their duplex reader and writer, and the `tls::rustls` module. Not in scope: which crypto implementation the default provider uses, which [the crypto provider](tls-crypto-provider.md) covers, or how a provider built with the `rustls` feature is configured.
 
 ## Validation
 

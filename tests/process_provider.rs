@@ -7,7 +7,7 @@
 
 use base_endpoint::tls::{
     Acceptor, Configuration, Connector, Identity, Verification,
-    rustls::crypto::{CryptoProvider, ring},
+    rustls::crypto::{CryptoProvider, aws_lc_rs},
 };
 
 #[test]
@@ -28,7 +28,7 @@ fn providers_built_from_a_configuration_use_the_installed_process_default() {
     // A default that supports no protocol version makes building fail, which shows that it was used.
     CryptoProvider {
         cipher_suites: Vec::new(),
-        ..ring::default_provider()
+        ..aws_lc_rs::default_provider()
     }
     .install_default()
     .unwrap();
