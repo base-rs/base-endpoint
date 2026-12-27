@@ -34,6 +34,10 @@ impl TlsSession for Session {
     fn negotiated_protocol(&self) -> Option<&[u8]> {
         Some(b"h2")
     }
+
+    fn peer_certificates(&self) -> impl ExactSizeIterator<Item = &[u8]> + Send {
+        std::iter::empty()
+    }
 }
 
 impl SimulatedTls {

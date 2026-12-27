@@ -113,6 +113,23 @@ pub fn server_config(
         .map_err(configuration_error)
 }
 
+/// Copy ALPN identifiers, refusing those that RFC 7301 cannot encode: each is 1 to 255 bytes, and the list, with a length byte before each, fits in 65535 bytes.
+pub(super) fn alpn_protocols(protocols: &[&[u8]]) -> io::Result<Vec<Vec<u8>>> {
+    let mut encoded = 0;
+    for protocol in protocols {
+        if !(1..=255).contains(&protocol.len()) {
+            return Err(invalid_input(
+                "an ALPN protocol identifier must be 1 to 255 bytes long",
+            ));
+        }
+        encoded += 1 + protocol.len();
+    }
+    if encoded > usize::from(u16::MAX) {
+        return Err(invalid_input("the ALPN protocol list is too long"));
+    }
+    Ok(protocols.iter().map(|protocol| protocol.to_vec()).collect())
+}
+
 fn invalid_input(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }

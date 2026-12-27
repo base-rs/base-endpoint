@@ -2,12 +2,14 @@
 // Copyright, 2026, by Samuel Williams.
 
 use crate::tls::{TlsSession, TlsStream, TlsTransport};
-use ::rustls::pki_types::CertificateDer;
 use base_scheduler::{
     Cancellation, OperationError, OperationResult, SocketClose, SocketStreamReader,
     SocketStreamReading, SocketStreamWriter, SocketStreamWriting,
 };
-use std::io::{self, BufRead, Read, Write};
+use std::{
+    fmt,
+    io::{self, BufRead, Read, Write},
+};
 
 const BUFFER_SIZE: usize = 16 * 1024;
 
@@ -49,7 +51,6 @@ pub use duplex::{EncryptedSocketStreamReader, EncryptedSocketStreamWriter};
 /// An established TLS connection owning its scheduler socket and TLS buffers. Sequential operations take the compatible scheduler explicitly; `with_duplex` additionally supervises concurrent plaintext directions. Await operations after cooperative cancellation before closing; dropping an operation provides no asynchronous retirement guarantee.
 ///
 /// `write` reports the plaintext bytes accepted into TLS buffering. Follow it with `flush` to send the final buffered data. Cancellation while flushing preserves the exact unsent ciphertext for a later flush; never replay already accepted plaintext. A TLS protocol error is fatal, and a transport error may also make continued use impossible.
-#[derive(Debug)]
 pub struct Connection<C> {
     socket: C,
     state: ::rustls::Connection,
@@ -86,11 +87,6 @@ impl<C> Connection<C> {
     #[cfg_attr(docsrs, doc(cfg(feature = "rustls")))]
     pub fn rustls(&self) -> &::rustls::Connection {
         &self.state
-    }
-
-    /// The authenticated peer's certificate chain, if supplied. Server connections only have a peer chain when client authentication completed.
-    pub fn peer_certificates(&self) -> Option<&[CertificateDer<'static>]> {
-        self.state.peer_certificates()
     }
 
     async fn handshake<S>(
@@ -343,6 +339,37 @@ impl<C> TlsTransport for Connection<C> {
 impl<C: Send> TlsSession for Connection<C> {
     fn negotiated_protocol(&self) -> Option<&[u8]> {
         self.state.alpn_protocol()
+    }
+
+    fn peer_certificates(&self) -> impl ExactSizeIterator<Item = &[u8]> + Send {
+        self.state
+            .peer_certificates()
+            .unwrap_or_default()
+            .iter()
+            .map(|certificate| certificate.as_ref())
+    }
+}
+
+/// An ALPN identifier, shown as an escaped byte string.
+pub(super) struct Protocol<'a>(pub(super) &'a [u8]);
+
+impl fmt::Debug for Protocol<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "\"{}\"", self.0.escape_ascii())
+    }
+}
+
+impl<C: fmt::Debug> fmt::Debug for Connection<C> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Connection")
+            .field("transport", &self.socket)
+            .field(
+                "negotiated_protocol",
+                &self.state.alpn_protocol().map(Protocol),
+            )
+            .field("output_shut_down", &self.write_closed)
+            .finish_non_exhaustive()
     }
 }
 

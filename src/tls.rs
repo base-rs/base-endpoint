@@ -48,6 +48,7 @@ pub use trust_store::TrustStore;
 pub use verification::Verification;
 
 mod tls_accept;
+mod tls_alpn;
 mod tls_client_endpoint;
 mod tls_connect;
 mod tls_duplex;
@@ -58,6 +59,7 @@ mod tls_stream;
 mod tls_transport;
 
 pub use tls_accept::TlsAccept;
+pub use tls_alpn::TlsAlpn;
 pub use tls_client_endpoint::TlsClientEndpoint;
 pub use tls_connect::TlsConnect;
 pub use tls_duplex::TlsDuplex;

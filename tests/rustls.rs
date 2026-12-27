@@ -144,7 +144,7 @@ where
                         .await
                         .unwrap();
                     assert_eq!(connection.negotiated_protocol(), Some(b"test/1".as_slice()));
-                    assert!(connection.peer_certificates().is_none());
+                    assert_eq!(connection.peer_certificates().len(), 0);
                     assert_eq!(read_to_end(&mut connection, scheduler).await, payload);
                     write_all(&mut connection, scheduler, &payload).await;
                     connection
@@ -159,7 +159,7 @@ where
                         .await
                         .unwrap();
                     assert_eq!(connection.negotiated_protocol(), Some(b"test/1".as_slice()));
-                    assert_eq!(connection.peer_certificates().unwrap().len(), 1);
+                    assert_eq!(connection.peer_certificates().len(), 1);
                     assert_eq!(
                         scheduler
                             .socket_local_address(connection.transport())
@@ -887,7 +887,7 @@ fn supplied_rustls_configuration_supports_mutual_tls_and_no_alpn() {
                 .accept(&scheduler, &Cancellation::never())
                 .await
                 .unwrap();
-            assert_eq!(connection.peer_certificates().unwrap().len(), 1);
+            assert_eq!(connection.peer_certificates().len(), 1);
             assert_eq!(connection.negotiated_protocol(), None);
             write_all(&mut connection, &scheduler, b"mTLS").await;
             TlsStream::close(connection, &scheduler, &Cancellation::never())

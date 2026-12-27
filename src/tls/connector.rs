@@ -2,18 +2,18 @@
 // Copyright, 2026, by Samuel Williams.
 
 use super::{
-    Configuration, Connection, TlsConnect,
-    connection::{establish, tls_error},
+    Configuration, Connection, TlsAlpn, TlsConnect,
+    connection::{Protocol, establish, tls_error},
     rustls_config,
 };
 use ::rustls::{ClientConfig, ClientConnection, pki_types::ServerName};
 use base_scheduler::{
     Cancellation, OperationResult, SocketClose, SocketStreamReading, SocketStreamWriting,
 };
-use std::{io, sync::Arc};
+use std::{fmt, io, sync::Arc};
 
 /// The default TLS client provider. DNS names and IP literals are verified by the configured certificate verifier. No system trust roots are loaded implicitly.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Connector {
     config: Arc<ClientConfig>,
 }
@@ -66,5 +66,29 @@ where
                 .into())
         })();
         establish(scheduler, connection, state, cancellation).await
+    }
+}
+
+impl TlsAlpn for Connector {
+    fn with_alpn_protocols(&self, protocols: &[&[u8]]) -> io::Result<Self> {
+        let mut config = ClientConfig::clone(&self.config);
+        config.alpn_protocols = rustls_config::alpn_protocols(protocols)?;
+        Ok(Self {
+            config: Arc::new(config),
+        })
+    }
+}
+
+impl fmt::Debug for Connector {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let protocols = self
+            .config
+            .alpn_protocols
+            .iter()
+            .map(|protocol| Protocol(protocol));
+        formatter
+            .debug_struct("Connector")
+            .field("alpn_protocols", &protocols.collect::<Vec<_>>())
+            .finish_non_exhaustive()
     }
 }

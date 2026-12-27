@@ -9,7 +9,8 @@ use base_endpoint::{
     AddressEndpoint, BindEndpoint, BindOptions, ConnectEndpoint,
     tls::{
         Acceptor, Certificate, Configuration, Connection, Connector, Identity, KeyFormat,
-        PrivateKey, TlsClientEndpoint, TlsServerEndpoint, TrustStore, Verification,
+        PrivateKey, TlsAlpn, TlsClientEndpoint, TlsServerEndpoint, TlsSession, TrustStore,
+        Verification,
     },
 };
 use base_scheduler::{Cancellation, OperationResult, SocketLocalAddress, SocketOperation};
@@ -56,12 +57,30 @@ fn native() -> NativeScheduler {
     .unwrap()
 }
 
+/// What one side saw of a connection whose handshake it completed.
+#[derive(Debug)]
+struct Session {
+    peer_certificates: Vec<Vec<u8>>,
+    negotiated_protocol: Option<Vec<u8>>,
+    debug: String,
+}
+
+impl Session {
+    fn new(connection: &Connection<Socket>) -> Self {
+        Self {
+            peer_certificates: connection.peer_certificates().map(<[u8]>::to_vec).collect(),
+            negotiated_protocol: connection.negotiated_protocol().map(<[u8]>::to_vec),
+            debug: format!("{connection:?}"),
+        }
+    }
+}
+
 /// Handshake `connector` with `acceptor` over loopback, exchange a byte when both succeed, and close both sides.
 fn handshake(
     connector: &Connector,
     acceptor: &Acceptor,
     server_name: &str,
-) -> (OperationResult<()>, OperationResult<()>) {
+) -> (OperationResult<Session>, OperationResult<Session>) {
     let scheduler = native();
     let result = block_on(async {
         let never = Cancellation::never();
@@ -89,25 +108,17 @@ fn handshake(
         .await;
         let result = match (client, server) {
             (Ok(client), Ok(server)) => {
-                let (client, server) = zip(
+                zip(
                     exchange(&scheduler, client, b"c"),
                     exchange(&scheduler, server, b"s"),
                 )
-                .await;
-                (client, server)
+                .await
             }
-            (client, server) => {
-                // The side that completed its handshake first sees the other's refusal later, so it is aborted, not used.
-                let client = match client {
-                    Ok(client) => client.abort(&scheduler).await.map_err(Into::into),
-                    Err(error) => Err(error),
-                };
-                let server = match server {
-                    Ok(server) => server.abort(&scheduler).await.map_err(Into::into),
-                    Err(error) => Err(error),
-                };
-                (client, server)
-            }
+            // A side can complete its handshake before the other refuses it, and learns of the refusal only later, so it is aborted, not used.
+            (client, server) => (
+                abandon(&scheduler, client).await,
+                abandon(&scheduler, server).await,
+            ),
         };
         listener.close(&scheduler).await.unwrap();
         result
@@ -116,17 +127,29 @@ fn handshake(
     result
 }
 
+async fn abandon(
+    scheduler: &NativeScheduler,
+    connection: OperationResult<Connection<Socket>>,
+) -> OperationResult<Session> {
+    let connection = connection?;
+    let session = Session::new(&connection);
+    connection.abort(scheduler).await?;
+    Ok(session)
+}
+
 async fn exchange(
     scheduler: &NativeScheduler,
     mut connection: Connection<Socket>,
     byte: &[u8],
-) -> OperationResult<()> {
+) -> OperationResult<Session> {
     let never = Cancellation::never();
+    let session = Session::new(&connection);
     connection.write(scheduler, byte, &never).await?;
     connection.flush(scheduler, &never).await?;
     let mut buffer = [0; 1];
     assert_eq!(connection.read(scheduler, &mut buffer, &never).await?, 1);
-    connection.close(scheduler, &never).await
+    connection.close(scheduler, &never).await?;
+    Ok(session)
 }
 
 #[test]
@@ -136,8 +159,13 @@ fn a_client_verifies_the_server_against_its_trust_store() {
     let connector =
         Connector::new(&Configuration::new().with_trust_store(server.trust_store())).unwrap();
     let (client, accepted) = handshake(&connector, &acceptor, "localhost");
-    client.unwrap();
-    accepted.unwrap();
+    let (client, accepted) = (client.unwrap(), accepted.unwrap());
+    assert_eq!(
+        client.peer_certificates,
+        [server.identity().chain()[0].as_der()]
+    );
+    assert!(accepted.peer_certificates.is_empty());
+    assert_eq!(client.negotiated_protocol, None);
 
     // The name is verified, not just the chain.
     let (client, _) = handshake(&connector, &acceptor, "example.com");
@@ -198,7 +226,10 @@ fn servers_verify_client_certificates_as_their_policy_asks() {
     assert!(accepted.is_err());
     let (connected, accepted) = handshake(&authenticated, &required, "localhost");
     connected.unwrap();
-    accepted.unwrap();
+    assert_eq!(
+        accepted.unwrap().peer_certificates,
+        [client.identity().chain()[0].as_der()]
+    );
 
     // `Peer`, which a trust store implies, accepts clients without a certificate but still verifies one that is sent.
     for peer in [
@@ -330,4 +361,116 @@ fn incomplete_or_inconsistent_configurations_fail_when_the_provider_is_built() {
         )),
         ErrorKind::InvalidData
     );
+}
+
+#[test]
+fn alpn_protocols_are_set_once_on_the_provider() {
+    let server = Party::new(&["localhost"]);
+    let acceptor = Acceptor::new(&Configuration::new().with_identity(server.identity()))
+        .unwrap()
+        .with_alpn_protocols(&[b"http/1.1", b"h2"])
+        .unwrap();
+    let connector = Connector::new(&Configuration::new().with_trust_store(server.trust_store()))
+        .unwrap()
+        .with_alpn_protocols(&[b"h2", b"http/1.1"])
+        .unwrap();
+    // The server's preference decides.
+    let (client, accepted) = handshake(&connector, &acceptor, "localhost");
+    let (client, accepted) = (client.unwrap(), accepted.unwrap());
+    assert_eq!(
+        client.negotiated_protocol.as_deref(),
+        Some(&b"http/1.1"[..])
+    );
+    assert_eq!(
+        accepted.negotiated_protocol.as_deref(),
+        Some(&b"http/1.1"[..])
+    );
+    // Replacing the list with an empty one disables ALPN.
+    let (client, _) = handshake(
+        &connector.with_alpn_protocols(&[]).unwrap(),
+        &acceptor,
+        "localhost",
+    );
+    assert_eq!(client.unwrap().negotiated_protocol, None);
+
+    for protocols in [&[&b""[..]][..], &[&[b'x'; 256][..]]] {
+        assert_eq!(
+            kind(connector.with_alpn_protocols(protocols)),
+            ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            kind(acceptor.with_alpn_protocols(protocols)),
+            ErrorKind::InvalidInput
+        );
+    }
+    // 255 identifiers of 255 bytes, each with its length byte, encode in 65280 bytes; one more of 254 bytes reaches 65535, the most a list can hold.
+    let long = [b'x'; 255];
+    let mut protocols = vec![&long[..]; 256];
+    protocols[255] = &long[..254];
+    connector.with_alpn_protocols(&protocols).unwrap();
+    protocols[255] = &long[..];
+    assert_eq!(
+        kind(connector.with_alpn_protocols(&protocols)),
+        ErrorKind::InvalidInput
+    );
+}
+
+#[test]
+fn debug_output_names_no_implementation_type() {
+    let server = Party::new(&["localhost"]);
+    let configuration = Configuration::new()
+        .with_identity(server.identity())
+        .with_trust_store(server.trust_store());
+    let acceptor = Acceptor::new(&configuration)
+        .unwrap()
+        .with_alpn_protocols(&[b"h2", b"\xff"])
+        .unwrap();
+    let connector = Connector::new(&configuration)
+        .unwrap()
+        .with_alpn_protocols(&[b"h2"])
+        .unwrap();
+    assert_eq!(
+        format!("{acceptor:?}"),
+        r#"Acceptor { alpn_protocols: ["h2", "\xff"], .. }"#
+    );
+    assert_eq!(
+        format!("{connector:?}"),
+        r#"Connector { alpn_protocols: ["h2"], .. }"#
+    );
+    let endpoint = TlsClientEndpoint::new(
+        AddressEndpoint::new("127.0.0.1:1".parse().unwrap()),
+        connector.clone(),
+        "localhost",
+    );
+    let (client, accepted) = handshake(&connector, &acceptor, "localhost");
+    let (client, accepted) = (client.unwrap(), accepted.unwrap());
+    assert!(
+        client.debug.starts_with("Connection { transport: "),
+        "{}",
+        client.debug
+    );
+    assert!(
+        client
+            .debug
+            .ends_with(r#", negotiated_protocol: Some("h2"), output_shut_down: false, .. }"#),
+        "{}",
+        client.debug
+    );
+    for debug in [
+        format!("{configuration:?}"),
+        format!("{endpoint:?}"),
+        client.debug,
+        accepted.debug,
+    ] {
+        for name in [
+            "rustls",
+            "Rustls",
+            "ClientConfig",
+            "ServerConfig",
+            "CertificateDer",
+            "CommonState",
+        ] {
+            assert!(!debug.contains(name), "{debug}");
+        }
+    }
 }

@@ -73,6 +73,10 @@ impl TlsSession for MemorySession {
     fn negotiated_protocol(&self) -> Option<&[u8]> {
         None
     }
+
+    fn peer_certificates(&self) -> impl ExactSizeIterator<Item = &[u8]> + Send {
+        std::iter::empty()
+    }
 }
 
 impl TlsConnect<(), String> for SimulatedMemoryTls {
