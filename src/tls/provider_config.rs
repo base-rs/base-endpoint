@@ -35,7 +35,7 @@ pub(super) fn default_provider() -> Arc<CryptoProvider> {
 ///
 /// # Errors
 ///
-/// `InvalidInput` without a trust store, unless verification is [`Verification::None`]; `InvalidInput` when `provider` supports neither TLS version, or the identity's key is unusable or does not match its certificate; `InvalidData` for a trusted certificate that does not parse; `NotFound` when the system's store gives no certificates and none were given explicitly. Errors from rustls or rustls-native-certs are the source; the others have none.
+/// `InvalidInput` without a trust store, unless verification is [`Verification::None`]; `InvalidInput` when `provider` supports neither TLS version, or the identity's certificate or key is unusable or they do not match; `InvalidData` for a trusted certificate that does not parse; `NotFound` when the system's store gives no certificates and none were given explicitly. Errors from rustls or rustls-native-certs are the source; the others have none.
 pub fn client_config(
     configuration: &Configuration,
     provider: Arc<CryptoProvider>,
@@ -79,7 +79,7 @@ pub fn client_config(
 ///
 /// # Errors
 ///
-/// `InvalidInput` without an identity, for `Peer` or `Required` verification without a trust store, when `provider` supports neither TLS version, or when the identity's key is unusable or does not match its certificate; `InvalidData` for a trusted certificate that does not parse; `NotFound` when the system's store gives no certificates and none were given explicitly. Errors from rustls or rustls-native-certs are the source; the others have none.
+/// `InvalidInput` without an identity, for `Peer` or `Required` verification without a trust store, when `provider` supports neither TLS version, or when the identity's certificate or key is unusable or they do not match; `InvalidData` for a trusted certificate that does not parse; `NotFound` when the system's store gives no certificates and none were given explicitly. Errors from rustls or rustls-native-certs are the source; the others have none.
 pub fn server_config(
     configuration: &Configuration,
     provider: Arc<CryptoProvider>,
