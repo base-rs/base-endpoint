@@ -395,7 +395,7 @@ impl WritableStream for EncryptedSocketStreamWriter<'_> {
         self.write_vectored(&[io::IoSlice::new(buffer)], cancellation)
             .await
     }
-    /// Rustls encrypts the slices' bytes into records as one write would,
+    /// The slices' bytes are encrypted into records as one write would be,
     /// copying them, and collecting the slices, as it does.
     async fn write_vectored(
         &mut self,

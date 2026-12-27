@@ -4,7 +4,7 @@
 use super::{
     Configuration, Connection, TlsAlpn, TlsConnect,
     connection::{Protocol, establish, tls_error},
-    rustls_config,
+    provider_config,
 };
 use ::rustls::{ClientConfig, ClientConnection, pki_types::ServerName};
 use base_scheduler::{
@@ -12,7 +12,7 @@ use base_scheduler::{
 };
 use std::{fmt, io, sync::Arc};
 
-/// The default TLS client provider. DNS names and IP literals are verified by the configured certificate verifier. No system trust roots are loaded implicitly.
+/// The default TLS client provider. Build it from a [`Configuration`] with [`new`](Self::new), and set ALPN with [`TlsAlpn`](super::TlsAlpn). DNS names and IP literals are verified against the server's certificate, unless the configuration disables verification. The system's trust roots are used only when the trust store includes them.
 #[derive(Clone)]
 pub struct Connector {
     config: Arc<ClientConfig>,
@@ -22,15 +22,19 @@ impl Connector {
     /// Build a client from a neutral configuration, verifying servers against its trust store, or not at all with [`Verification::None`](super::Verification::None), and presenting its identity, if any, as a client certificate. It offers TLS 1.2 and 1.3 and no ALPN protocols.
     ///
     /// The system's certificates, if the trust store includes them, are read now, once. The crypto implementation is the process-wide default if the application installed one before this call, and otherwise the built-in one; so two equal configurations can build connectors that use different cryptography.
+    #[cfg_attr(
+        feature = "rustls",
+        doc = "\n\nThe default is rustls's process-wide `CryptoProvider`, which an application installs with `CryptoProvider::install_default`. To use a provider for one connector only, build it with [`tls::rustls::client_config`](crate::tls::rustls::client_config) and [`from_rustls`](Self::from_rustls)."
+    )]
     ///
     /// # Errors
     ///
     /// `InvalidInput` when the configuration has no trust store and does not disable verification, or when its identity's key is unusable or does not match its certificate; `InvalidData` for a trusted certificate that does not parse; `NotFound` when the system's store gives no certificates and none were given explicitly. The type of any error source is unspecified.
     pub fn new(configuration: &Configuration) -> io::Result<Self> {
         Ok(Self {
-            config: Arc::new(rustls_config::client_config(
+            config: Arc::new(provider_config::client_config(
                 configuration,
-                rustls_config::default_provider(),
+                provider_config::default_provider(),
             )?),
         })
     }
@@ -72,7 +76,7 @@ where
 impl TlsAlpn for Connector {
     fn with_alpn_protocols(&self, protocols: &[&[u8]]) -> io::Result<Self> {
         let mut config = ClientConfig::clone(&self.config);
-        config.alpn_protocols = rustls_config::alpn_protocols(protocols)?;
+        config.alpn_protocols = provider_config::alpn_protocols(protocols)?;
         Ok(Self {
             config: Arc::new(config),
         })

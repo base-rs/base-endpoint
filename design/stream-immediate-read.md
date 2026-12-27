@@ -12,7 +12,7 @@ base-http probes idle pooled connections for a peer's close before reusing them,
 
 ## Scope
 
-`ReadableStream`, its blanket implementation for scheduler stream readers, and the rustls duplex reader. The sequential `RustlsConnection` read is unchanged.
+`ReadableStream`, its blanket implementation for scheduler stream readers, and the rustls duplex reader. The sequential `tls::Connection` read is unchanged.
 
 ## Validation
 

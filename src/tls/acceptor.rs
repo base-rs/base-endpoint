@@ -4,7 +4,7 @@
 use super::{
     Configuration, Connection, TlsAccept, TlsAlpn,
     connection::{Protocol, establish, tls_error},
-    rustls_config,
+    provider_config,
 };
 use ::rustls::{ServerConfig, ServerConnection};
 use base_scheduler::{
@@ -12,7 +12,7 @@ use base_scheduler::{
 };
 use std::{fmt, io, sync::Arc};
 
-/// The default TLS server provider, applying its configured identity, client-authentication policy and ALPN selection.
+/// The default TLS server provider, applying its configured identity, client-authentication policy and ALPN selection. Build it from a [`Configuration`] with [`new`](Self::new), and set ALPN with [`TlsAlpn`](super::TlsAlpn).
 #[derive(Clone)]
 pub struct Acceptor {
     config: Arc<ServerConfig>,
@@ -22,15 +22,19 @@ impl Acceptor {
     /// Build a server from a neutral configuration, presenting its identity and, with a trust store and `Peer` or `Required` verification, verifying client certificates against it. It accepts TLS 1.2 and 1.3 and selects no ALPN protocol.
     ///
     /// The system's certificates, if the trust store includes them, are read now, once. The crypto implementation is the process-wide default if the application installed one before this call, and otherwise the built-in one; so two equal configurations can build acceptors that use different cryptography.
+    #[cfg_attr(
+        feature = "rustls",
+        doc = "\n\nThe default is rustls's process-wide `CryptoProvider`, which an application installs with `CryptoProvider::install_default`. To use a provider for one acceptor only, build it with [`tls::rustls::server_config`](crate::tls::rustls::server_config) and [`from_rustls`](Self::from_rustls)."
+    )]
     ///
     /// # Errors
     ///
     /// `InvalidInput` without an identity, for `Peer` or `Required` verification without a trust store, or when the identity's key is unusable or does not match its certificate; `InvalidData` for a trusted certificate that does not parse; `NotFound` when the system's store gives no certificates and none were given explicitly. The type of any error source is unspecified.
     pub fn new(configuration: &Configuration) -> io::Result<Self> {
         Ok(Self {
-            config: Arc::new(rustls_config::server_config(
+            config: Arc::new(provider_config::server_config(
                 configuration,
-                rustls_config::default_provider(),
+                provider_config::default_provider(),
             )?),
         })
     }
@@ -69,7 +73,7 @@ where
 impl TlsAlpn for Acceptor {
     fn with_alpn_protocols(&self, protocols: &[&[u8]]) -> io::Result<Self> {
         let mut config = ServerConfig::clone(&self.config);
-        config.alpn_protocols = rustls_config::alpn_protocols(protocols)?;
+        config.alpn_protocols = provider_config::alpn_protocols(protocols)?;
         Ok(Self {
             config: Arc::new(config),
         })

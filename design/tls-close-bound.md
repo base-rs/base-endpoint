@@ -8,7 +8,7 @@ A server that closes a connection lingers: it ends its output with `WritableStre
 
 ### Where teardown waited
 
-When the application given to `RustlsConnection::with_duplex` returns successfully, teardown queues `close_notify` unless the writer's `finish` already has, then waits until the transmit lane has delivered everything issued so far, `close_notify` included. Only the duplex's cancellation bounds that wait. While a peer does not read, the socket accepts nothing once its send buffer is full, and a peer that keeps acknowledging with a zero window is never timed out by TCP.
+When the application given to `tls::Connection::with_duplex` returns successfully, teardown queues `close_notify` unless the writer's `finish` already has, then waits until the transmit lane has delivered everything issued so far, `close_notify` included. Only the duplex's cancellation bounds that wait. While a peer does not read, the socket accepts nothing once its send buffer is full, and a peer that keeps acknowledging with a zero window is never timed out by TCP.
 
 base-http runs a TLS connection with its I/O signal as the duplex's cancellation, and only a forced stop cancels it. Its linger calls `finish` inside a timeout, which drops the call when the time passes; the application then returns, and teardown waited for the same `close_notify` with no bound. A client that stopped reading held its connection, and its place in `max_connections`, until a stop was forced.
 
@@ -44,7 +44,7 @@ Decided by the user on 2026-12-13: the first three as recommended, and the fourt
 ## Scope
 
 - The rustls duplex's teardown in `with_duplex`, and the documentation of the duplex writer's `finish` and of `with_duplex`.
-- Not here: the sequential `RustlsConnection` operations, plain streams, and base-http's use of the bound.
+- Not here: the sequential `tls::Connection` operations, plain streams, and base-http's use of the bound.
 
 ## Validation
 

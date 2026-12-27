@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-//! The default provider's rustls implementation, for settings that only rustls has. Enable the `rustls` feature to build [`Connector`](super::Connector) and [`Acceptor`](super::Acceptor) from rustls configurations with `from_rustls`, or to compile a [`Configuration`] into a rustls configuration with [`client_config`] and [`server_config`], change it, and wrap it. This module re-exports the `rustls` crate, so the configurations always come from the rustls version that base-endpoint uses.
+//! The default provider's rustls implementation, for settings that only rustls has. Enable the `rustls` feature to build [`Connector`](super::Connector) and [`Acceptor`](super::Acceptor) from rustls configurations with `from_rustls`, or to compile a [`Configuration`](super::Configuration) into a rustls configuration with [`client_config`] and [`server_config`], change it, and wrap it. This module re-exports the `rustls` crate, so the configurations always come from the rustls version that base-endpoint uses.
 //!
 //! ```rust
 //! use base_endpoint::tls::{Acceptor, Configuration, Identity, rustls};
@@ -18,4 +18,4 @@
 #[doc(no_inline)]
 pub use ::rustls::*;
 
-pub use super::rustls_config::{client_config, server_config};
+pub use super::provider_config::{client_config, server_config};

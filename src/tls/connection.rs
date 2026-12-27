@@ -51,6 +51,8 @@ pub use duplex::{EncryptedSocketStreamReader, EncryptedSocketStreamWriter};
 /// An established TLS connection owning its scheduler socket and TLS buffers. Sequential operations take the compatible scheduler explicitly; `with_duplex` additionally supervises concurrent plaintext directions. Await operations after cooperative cancellation before closing; dropping an operation provides no asynchronous retirement guarantee.
 ///
 /// `write` reports the plaintext bytes accepted into TLS buffering. Follow it with `flush` to send the final buffered data. Cancellation while flushing preserves the exact unsent ciphertext for a later flush; never replay already accepted plaintext. A TLS protocol error is fatal, and a transport error may also make continued use impossible.
+///
+/// TLS protocol errors are `InvalidData` I/O errors, and a missing close notification is `UnexpectedEof`. The type of an error's source is unspecified.
 pub struct Connection<C> {
     socket: C,
     state: ::rustls::Connection,
@@ -82,7 +84,7 @@ impl<C> Connection<C> {
         &self.socket
     }
 
-    /// The rustls connection state, for what only rustls reports, such as the negotiated protocol version or cipher suite.
+    /// The rustls connection state, for what only rustls reports, such as the negotiated protocol version or cipher suite. With the `rustls` feature, the source of a TLS protocol error is a `rustls::Error`.
     #[cfg(feature = "rustls")]
     #[cfg_attr(docsrs, doc(cfg(feature = "rustls")))]
     pub fn rustls(&self) -> &::rustls::Connection {
