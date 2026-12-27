@@ -4,7 +4,7 @@
 
 `ReadableStream::try_read_into` is a required, synchronous method that attempts one read now. It must reach the transport rather than report `WouldBlock` because of cached readiness or a retained pending read, so it observes input, EOF and errors already queued there. `WouldBlock` means no input is available now. Scheduler stream readers forward it to `SocketStreamReader::try_read_into`. Wrapping readers forward it to their inner reader; the method has no default, so a wrapper cannot silently fall back to polling a read.
 
-The rustls duplex reader first returns plaintext it has already decrypted. Otherwise it asks its receive lane for an immediate read: the lane abandons its pending borrowed socket read, which has consumed nothing, and reads the socket immediately into the same ciphertext storage, so rustls receives bytes in transport order. It then returns any plaintext that produced, zero after an authenticated close, the lane's failure, or `WouldBlock`. A closed duplex reader returns zero, as its `read_into` does, and one whose supervision has finished reports closure. A lane failed by lifetime cancellation reports `ConnectionAborted` rather than `Interrupted`, which would invite a retry that cannot succeed.
+The default provider's duplex reader (`tls::EncryptedSocketStreamReader`) first returns plaintext it has already decrypted. Otherwise it asks its receive lane for an immediate read: the lane abandons its pending borrowed socket read, which has consumed nothing, and reads the socket immediately into the same ciphertext storage, so rustls receives bytes in transport order. It then returns any plaintext that produced, zero after an authenticated close, the lane's failure, or `WouldBlock`. A closed duplex reader returns zero, as its `read_into` does, and one whose supervision has finished reports closure. A lane failed by lifetime cancellation reports `ConnectionAborted` rather than `Interrupted`, which would invite a retry that cannot succeed.
 
 ## Rationale
 
@@ -12,7 +12,7 @@ base-http probes idle pooled connections for a peer's close before reusing them,
 
 ## Scope
 
-`ReadableStream`, its blanket implementation for scheduler stream readers, and the rustls duplex reader. The sequential `tls::Connection` read is unchanged.
+`ReadableStream`, its blanket implementation for scheduler stream readers, and the default provider's duplex reader. The sequential `tls::Connection` read is unchanged.
 
 ## Validation
 

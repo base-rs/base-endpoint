@@ -9,7 +9,7 @@ use std::{
 
 /// A provider-neutral TLS configuration: the roots to trust, the local identity, and the verification policy. Providers build their own configuration from it, reading each part through its accessors.
 ///
-/// A client needs a trust store, or [`Verification::None`]; it presents its identity, if any, as a client certificate. A server needs an identity; with a trust store and `Peer` or `Required` verification it verifies client certificates. ALPN is not part of the configuration; set it on the provider.
+/// A client needs a trust store, or [`Verification::None`]; it presents its identity, if any, as a client certificate. A server needs an identity; with a trust store and `Peer` or `Required` verification it requests and verifies client certificates, so a trust store alone makes a server ask for them (see [`TrustStore::system`] before giving a server the system's store). ALPN is not part of the configuration; set it on the provider.
 ///
 /// Equality and hashing use the effective verification policy, so a configuration with a trust store equals the same configuration with `Peer` given explicitly. Equal configurations ask for the same thing, though providers built from them can still differ, since system certificates and process-wide provider defaults are read when a provider is built.
 #[derive(Clone, Default)]

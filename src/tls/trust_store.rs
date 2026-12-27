@@ -6,7 +6,7 @@ use std::{fmt, io, path::Path};
 
 /// The roots that peer certificates are verified against: explicit certificates, the system's, or both. A store always has at least one source.
 ///
-/// The system's certificates are read when a provider is built, not when the store is. The default provider reads them once, from the platform's store, which on Unix other than macOS means the files that the `SSL_CERT_FILE` and `SSL_CERT_DIR` environment variables or the usual locations name.
+/// The system's certificates are read when a provider is built, not when the store is. The default provider reads them once. On every platform, when the `SSL_CERT_FILE` or `SSL_CERT_DIR` environment variable is set, it reads the files they name instead of the platform's store; otherwise it reads the platform's store, which on Unix other than macOS means the usual certificate file and directory locations.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TrustStore {
     certificates: Box<[Certificate]>,
@@ -32,6 +32,8 @@ impl TrustStore {
     }
 
     /// Trust the system's certificates.
+    ///
+    /// For a server that verifies clients, this trusts any client certificate a public authority issued, and a server's certificate request names every trusted root, which for a system store is tens of kilobytes. Servers usually trust their own client authority instead.
     pub fn system() -> Self {
         Self {
             certificates: Box::default(),

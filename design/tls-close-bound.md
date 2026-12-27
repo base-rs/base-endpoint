@@ -14,7 +14,7 @@ base-http runs a TLS connection with its I/O signal as the duplex's cancellation
 
 ### Interface
 
-None changes. The behaviour of `finish` and `with_duplex` on the rustls duplex changes:
+None changes. The behaviour of `finish` and `with_duplex` on the default provider's duplex changes:
 
 - Teardown waits only for a `close_notify` it queues itself, as when the application returns without calling `finish`.
 - When the writer has already queued `close_notify` with `finish`, teardown neither sends another nor waits. If the half-close is unfinished, because the application cancelled or dropped its wait, teardown cancels the lanes and closes the socket, discarding the ciphertext the socket has not accepted. That can include the end of earlier output, such as a response's tail, as well as `close_notify`, so the peer receives a prefix of the output.
@@ -43,7 +43,7 @@ Decided by the user on 2026-12-13: the first three as recommended, and the fourt
 
 ## Scope
 
-- The rustls duplex's teardown in `with_duplex`, and the documentation of the duplex writer's `finish` and of `with_duplex`.
+- The default provider's duplex teardown in `with_duplex`, and the documentation of the duplex writer's `finish`, of `with_duplex`, and of `TlsDuplex::with_duplex`, which states the same bound as a contract that every provider follows.
 - Not here: the sequential `tls::Connection` operations, plain streams, and base-http's use of the bound.
 
 ## Validation

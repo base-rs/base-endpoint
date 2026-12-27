@@ -29,7 +29,7 @@ impl Connector {
     ///
     /// # Errors
     ///
-    /// `InvalidInput` when the configuration has no trust store and does not disable verification, or when its identity's key is unusable or does not match its certificate; `InvalidData` for a trusted certificate that does not parse; `NotFound` when the system's store gives no certificates and none were given explicitly. The type of any error source is unspecified.
+    /// `InvalidInput` when the configuration has no trust store and does not disable verification, when the identity's certificate or key is unusable or they do not match, or when an installed process-wide provider supports neither TLS 1.2 nor 1.3; `InvalidData` for a trusted certificate that does not parse; `NotFound` when the system's store gives no certificates and none were given explicitly. The type of any error source is unspecified.
     pub fn new(configuration: &Configuration) -> io::Result<Self> {
         Ok(Self {
             config: Arc::new(provider_config::client_config(
@@ -64,7 +64,7 @@ where
         let state = (|| {
             cancellation.check()?;
             let name = ServerName::try_from(server_name.to_owned())
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid server name"))?;
             Ok(ClientConnection::new(self.config.clone(), name)
                 .map_err(tls_error)?
                 .into())

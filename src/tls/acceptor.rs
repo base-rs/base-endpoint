@@ -29,7 +29,7 @@ impl Acceptor {
     ///
     /// # Errors
     ///
-    /// `InvalidInput` without an identity, for `Peer` or `Required` verification without a trust store, or when the identity's key is unusable or does not match its certificate; `InvalidData` for a trusted certificate that does not parse; `NotFound` when the system's store gives no certificates and none were given explicitly. The type of any error source is unspecified.
+    /// `InvalidInput` without an identity, for `Peer` or `Required` verification without a trust store, when the identity's certificate or key is unusable or they do not match, or when an installed process-wide provider supports neither TLS 1.2 nor 1.3; `InvalidData` for a trusted certificate that does not parse; `NotFound` when the system's store gives no certificates and none were given explicitly. The type of any error source is unspecified.
     pub fn new(configuration: &Configuration) -> io::Result<Self> {
         Ok(Self {
             config: Arc::new(provider_config::server_config(

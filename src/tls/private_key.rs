@@ -24,7 +24,7 @@ pub enum KeyFormat {
 
 /// A private key in PKCS#8, PKCS#1 (RSA) or SEC1 (EC) DER. Its buffer is zeroed on drop.
 ///
-/// Zeroing is best effort: it covers this value's buffer and the buffers decoded while parsing PEM. Copies a caller passes in, copies a provider makes, and the PEM decoder's internal scratch buffer are not zeroed by this type. Equality compares the key in constant time, and hashing uses only its length and format, so neither reveals the key's contents through timing or hash values.
+/// Zeroing is best effort: it covers this value's buffer and the buffers decoded while parsing PEM. Copies a caller passes in, copies a provider makes, and the PEM decoder's internal scratch buffer are not zeroed by this type. Equality compares the key in constant time, as a best effort, and hashing uses only its length and format, so neither reveals the key's contents through timing or hash values.
 #[derive(Clone)]
 pub struct PrivateKey {
     der: Zeroizing<Box<[u8]>>,
@@ -75,14 +75,12 @@ impl PrivateKey {
     }
 }
 
-/// Compare without stopping at the first difference. Lengths are not secret.
+/// Compare without stopping at the first difference, as far as the compiler can be kept from adding a shortcut: each step's result passes through `black_box`, so the loop cannot end once a difference is seen. Lengths are not secret.
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     left.len() == right.len()
-        && std::hint::black_box(
-            left.iter()
-                .zip(right)
-                .fold(0, |difference, (left, right)| difference | (left ^ right)),
-        ) == 0
+        && left.iter().zip(right).fold(0, |difference, (left, right)| {
+            std::hint::black_box(difference | (left ^ right))
+        }) == 0
 }
 
 impl PartialEq for PrivateKey {

@@ -14,9 +14,9 @@ include = ["src/**", "tests/**", "design/**", "Cargo.toml", "readme.md", "licens
 base-scheduler = "0.9.0"
 rustls-pki-types = { version = "1.16.0", features = ["std"] }
 zeroize = "1.8.2"
-# 0.23.48 or later, where aws-lc-rs puts the X25519MLKEM768 key exchange first without another feature. Name no other crypto provider feature of rustls, here or in development dependencies: with two in one build, rustls's `ClientConfig::builder` and `ServerConfig::builder` panic.
+# 0.23.48 or later, where aws-lc-rs puts the X25519MLKEM768 key exchange first without another feature. Name no other crypto provider feature of rustls, here or in development dependencies: with two in one build, rustls's `ClientConfig::builder` and `ServerConfig::builder` panic. The workspace's task tooling still turns on `ring` in workspace builds; see design/tls-crypto-provider.md.
 rustls = { version = "0.23.49", default-features = false, features = ["std", "aws_lc_rs", "tls12"], optional = true }
-rustls-native-certs = { version = "0.8.3", optional = true }
+rustls-native-certs = { version = "0.8.5", optional = true }
 event-listener = { version = "5.4.2", optional = true }
 futures-util = { version = "0.3.31", default-features = false, features = ["alloc", "async-await"], optional = true }
 

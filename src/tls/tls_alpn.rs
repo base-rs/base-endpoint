@@ -9,6 +9,6 @@ pub trait TlsAlpn: Sized {
     ///
     /// # Errors
     ///
-    /// `InvalidInput` for an identifier that ALPN cannot carry: an empty one, one longer than 255 bytes, or a list too long to encode.
+    /// `InvalidInput` for an identifier that ALPN cannot carry: an empty one, one longer than 255 bytes, or a list too long for the provider to send. The default `Connector` and `Acceptor` accept lists of up to 8192 bytes, counting a length byte before each identifier.
     fn with_alpn_protocols(&self, protocols: &[&[u8]]) -> io::Result<Self>;
 }

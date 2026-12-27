@@ -70,6 +70,13 @@ fn configs(tls12: bool) -> (Arc<ClientConfig>, Arc<ServerConfig>) {
     (Arc::new(client), Arc::new(server))
 }
 
+/// An error that reads the same whichever provider reported it.
+fn assert_names_no_implementation(error: &OperationError) {
+    for text in [error.to_string(), format!("{error:?}")] {
+        assert!(!text.contains("rustls"), "{text}");
+    }
+}
+
 fn native() -> NativeScheduler {
     NativeScheduler::with_options(NativeOptions {
         worker_count: 2,
@@ -436,6 +443,7 @@ fn client_interoperates_with_blocking_rustls_and_reports_truncated_tls() {
                     Err(error) => {
                         assert!(!graceful);
                         assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+                        assert_names_no_implementation(&error);
                         break;
                     }
                 }
@@ -549,6 +557,7 @@ fn invalid_names_untrusted_certificates_and_alpn_mismatch_fail_without_plaintext
             let error = client_result.expect_err("authentication should fail");
             if failure == "invalid-name" {
                 assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+                assert_names_no_implementation(&error);
             } else {
                 assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
                 let OperationError::Io(error) = error else {
@@ -620,6 +629,135 @@ fn disabled_verification_still_checks_tls12_and_tls13_handshake_signatures() {
                 .unwrap();
             listener.close(&scheduler).await.unwrap();
         }
+        scheduler.shutdown().await;
+    });
+}
+
+/// Presents a certificate with another identity's key, so its handshake signatures do not verify against the certificate.
+#[derive(Debug)]
+struct MismatchedKey(Arc<rustls::sign::CertifiedKey>);
+
+impl rustls::server::ResolvesServerCert for MismatchedKey {
+    fn resolve(
+        &self,
+        _hello: rustls::server::ClientHello<'_>,
+    ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        Some(self.0.clone())
+    }
+}
+
+#[test]
+fn disabled_verification_rejects_tls12_and_tls13_handshake_signatures_that_do_not_verify() {
+    let scheduler = native();
+    block_on(async {
+        for tls12 in [false, true] {
+            let (cert, _) = identity();
+            let (_, other_key) = identity();
+            let signing_key = provider()
+                .key_provider
+                .load_private_key(other_key.into())
+                .unwrap();
+            let versions = if tls12 {
+                &[&rustls::version::TLS12][..]
+            } else {
+                &[&rustls::version::TLS13][..]
+            };
+            let server_config = ServerConfig::builder_with_provider(provider())
+                .with_protocol_versions(versions)
+                .unwrap()
+                .with_no_client_auth()
+                .with_cert_resolver(Arc::new(MismatchedKey(Arc::new(
+                    rustls::sign::CertifiedKey::new(vec![cert], signing_key),
+                ))));
+            let server = TlsServerEndpoint::new(
+                AddressEndpoint::new("127.0.0.1:0".parse().unwrap()),
+                Acceptor::from_rustls(Arc::new(server_config)),
+            );
+            let listener = server
+                .bind(&scheduler, BindOptions::default(), &Cancellation::never())
+                .await
+                .unwrap()
+                .remove(0);
+            let address = scheduler.socket_local_address(listener.listener()).unwrap();
+            let client = TlsClientEndpoint::new(
+                AddressEndpoint::new(address),
+                Connector::new(&Configuration::new().with_verification(Verification::None))
+                    .unwrap(),
+                "localhost",
+            );
+            let (client_result, server_result) = zip(
+                client.connect(&scheduler, &Cancellation::never()),
+                listener.accept(&scheduler, &Cancellation::never()),
+            )
+            .await;
+            let OperationError::Io(error) =
+                client_result.expect_err("a signature that does not verify fails the handshake")
+            else {
+                panic!("expected an I/O-wrapped TLS error")
+            };
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+            assert!(
+                matches!(
+                    error.get_ref().unwrap().downcast_ref::<rustls::Error>(),
+                    Some(rustls::Error::InvalidCertificate(
+                        rustls::CertificateError::BadSignature
+                    ))
+                ),
+                "{error:?}"
+            );
+            assert!(server_result.is_err());
+            listener.close(&scheduler).await.unwrap();
+        }
+        scheduler.shutdown().await;
+    });
+}
+
+#[test]
+fn providers_built_from_a_configuration_default_to_aws_lc_rs_and_its_post_quantum_key_exchange() {
+    let scheduler = native();
+    block_on(async {
+        let (cert, key) = identity();
+        let certificate = Certificate::from_der(cert.as_ref().to_vec());
+        let identity = Identity::new(
+            vec![certificate.clone()],
+            PrivateKey::from_der(KeyFormat::Pkcs8, key.secret_pkcs8_der().to_vec()),
+        )
+        .unwrap();
+        let server = TlsServerEndpoint::new(
+            AddressEndpoint::new("127.0.0.1:0".parse().unwrap()),
+            Acceptor::new(&Configuration::new().with_identity(identity)).unwrap(),
+        );
+        let listener = server
+            .bind(&scheduler, BindOptions::default(), &Cancellation::never())
+            .await
+            .unwrap()
+            .remove(0);
+        let address = scheduler.socket_local_address(listener.listener()).unwrap();
+        let client =
+            TlsClientEndpoint::new(
+                AddressEndpoint::new(address),
+                Connector::new(&Configuration::new().with_trust_store(
+                    base_endpoint::tls::TrustStore::new(vec![certificate]).unwrap(),
+                ))
+                .unwrap(),
+                "localhost",
+            );
+        let (client, accepted) = zip(
+            client.connect(&scheduler, &Cancellation::never()),
+            listener.accept(&scheduler, &Cancellation::never()),
+        )
+        .await;
+        let client = client.unwrap();
+        let (accepted, _) = accepted.unwrap();
+        for state in [client.rustls(), accepted.rustls()] {
+            assert_eq!(
+                state.negotiated_key_exchange_group().unwrap().name(),
+                rustls::NamedGroup::X25519MLKEM768
+            );
+        }
+        client.abort(&scheduler).await.unwrap();
+        accepted.abort(&scheduler).await.unwrap();
+        listener.close(&scheduler).await.unwrap();
         scheduler.shutdown().await;
     });
 }
@@ -1213,7 +1351,8 @@ fn duplex_input_reports_tls_truncation_after_consuming_authenticated_plaintext()
                 while offset != data.len() { offset += reader.read_into(&mut data[offset..], &Cancellation::never()).await?; }
                 assert_eq!(&data, b"abc");
                 let error = reader.read_into(&mut [0], &Cancellation::never()).await.unwrap_err();
-                assert!(matches!(error, OperationError::Io(error) if error.kind() == std::io::ErrorKind::UnexpectedEof));
+                assert!(matches!(&error, OperationError::Io(error) if error.kind() == std::io::ErrorKind::UnexpectedEof));
+                assert_names_no_implementation(&error);
                 Err::<(), OperationError>(std::io::Error::other("expected truncation").into())
             }).await.unwrap_err();
         }).await.unwrap();

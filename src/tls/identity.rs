@@ -42,18 +42,14 @@ impl Identity {
         Self::new(Certificate::parse_pem(chain)?, PrivateKey::parse_pem(key)?)
     }
 
-    /// Read and parse PEM files as [`parse_pem`](Self::parse_pem) does. The key file's contents are read into a buffer that is zeroed afterwards.
+    /// Read and parse PEM files as [`parse_pem`](Self::parse_pem) does. Both files are read into buffers that are zeroed afterwards, since a chain file can hold the key too.
     ///
     /// # Errors
     ///
     /// The file system's errors, such as `NotFound`, and the errors of [`parse_pem`](Self::parse_pem).
     pub fn load(chain: impl AsRef<Path>, key: impl AsRef<Path>) -> io::Result<Self> {
-        let chain = std::fs::read(chain)?;
-        let mut file = File::open(key)?;
-        // Reserve the whole file, so that reading does not leave unzeroed copies behind as the buffer grows.
-        let size = file.metadata().map_or(0, |metadata| metadata.len());
-        let mut key = Zeroizing::new(Vec::with_capacity(usize::try_from(size).unwrap_or(0)));
-        file.read_to_end(&mut key)?;
+        let chain = read_zeroized(chain.as_ref())?;
+        let key = read_zeroized(key.as_ref())?;
         Self::parse_pem(&chain, &key)
     }
 
@@ -66,6 +62,15 @@ impl Identity {
     pub fn key(&self) -> &PrivateKey {
         &self.key
     }
+}
+
+/// Read a whole file into a buffer that is zeroed when dropped. It reserves the file's size first, so that reading does not leave unzeroed copies behind as the buffer grows.
+fn read_zeroized(path: &Path) -> io::Result<Zeroizing<Vec<u8>>> {
+    let mut file = File::open(path)?;
+    let size = file.metadata().map_or(0, |metadata| metadata.len());
+    let mut contents = Zeroizing::new(Vec::with_capacity(usize::try_from(size).unwrap_or(0)));
+    file.read_to_end(&mut contents)?;
+    Ok(contents)
 }
 
 impl fmt::Debug for Identity {

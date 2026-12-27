@@ -26,6 +26,23 @@ struct Party {
 }
 
 impl Party {
+    /// A self-signed party whose key has the given algorithm; rcgen serializes it as PKCS#8.
+    fn with_algorithm(names: &[&str], algorithm: &'static rcgen::SignatureAlgorithm) -> Self {
+        let key = rcgen::KeyPair::generate_for(algorithm).unwrap();
+        let names = names
+            .iter()
+            .map(|name| name.to_string())
+            .collect::<Vec<_>>();
+        let certificate = rcgen::CertificateParams::new(names)
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        Self {
+            certificate: certificate.pem(),
+            key: key.serialize_pem(),
+        }
+    }
+
     fn new(names: &[&str]) -> Self {
         let generated = rcgen::generate_simple_self_signed(
             names
@@ -152,6 +169,19 @@ async fn exchange(
     Ok(session)
 }
 
+/// A handshake that `result`'s side refused, for a reason in the TLS exchange rather than its transport: a TLS protocol error, whose source the provider supplies and whose text does not name it.
+fn assert_refused(result: OperationResult<Session>) {
+    match result {
+        Err(base_scheduler::OperationError::Io(error)) => {
+            assert_eq!(error.kind(), ErrorKind::InvalidData, "{error:?}");
+            assert!(error.get_ref().is_some(), "{error:?}");
+            let text = format!("{error} {error:?}");
+            assert!(!text.contains("rustls"), "{text}");
+        }
+        other => panic!("expected a refused handshake, got {other:?}"),
+    }
+}
+
 #[test]
 fn a_client_verifies_the_server_against_its_trust_store() {
     let server = Party::new(&["localhost"]);
@@ -169,7 +199,7 @@ fn a_client_verifies_the_server_against_its_trust_store() {
 
     // The name is verified, not just the chain.
     let (client, _) = handshake(&connector, &acceptor, "example.com");
-    assert!(client.is_err());
+    assert_refused(client);
 
     // Another server's certificate is not trusted.
     let stranger = Connector::new(
@@ -177,7 +207,40 @@ fn a_client_verifies_the_server_against_its_trust_store() {
     )
     .unwrap();
     let (client, _) = handshake(&stranger, &acceptor, "localhost");
-    assert!(client.is_err());
+    assert_refused(client);
+}
+
+#[test]
+fn a_client_verifies_an_ip_literal_against_the_certificate_addresses() {
+    let server = Party::new(&["127.0.0.1"]);
+    let acceptor = Acceptor::new(&Configuration::new().with_identity(server.identity())).unwrap();
+    let connector =
+        Connector::new(&Configuration::new().with_trust_store(server.trust_store())).unwrap();
+    let (client, accepted) = handshake(&connector, &acceptor, "127.0.0.1");
+    client.unwrap();
+    accepted.unwrap();
+    let (client, _) = handshake(&connector, &acceptor, "127.0.0.2");
+    assert_refused(client);
+}
+
+#[test]
+fn pkcs8_keys_of_each_kind_serve_handshakes() {
+    // Ed25519 and RSA keys have no SEC1 form, so these fail if a PKCS#8 key reaches the provider under another format.
+    for algorithm in [
+        &rcgen::PKCS_ED25519,
+        &rcgen::PKCS_RSA_SHA256,
+        &rcgen::PKCS_ECDSA_P384_SHA384,
+    ] {
+        let server = Party::with_algorithm(&["localhost"], algorithm);
+        assert_eq!(server.identity().key().format(), KeyFormat::Pkcs8);
+        let acceptor =
+            Acceptor::new(&Configuration::new().with_identity(server.identity())).unwrap();
+        let connector =
+            Connector::new(&Configuration::new().with_trust_store(server.trust_store())).unwrap();
+        let (client, accepted) = handshake(&connector, &acceptor, "localhost");
+        client.unwrap();
+        accepted.unwrap();
+    }
 }
 
 #[test]
@@ -221,9 +284,9 @@ fn servers_verify_client_certificates_as_their_policy_asks() {
 
     let required = acceptor(Verification::Required);
     let (_, accepted) = handshake(&anonymous, &required, "localhost");
-    assert!(accepted.is_err());
+    assert_refused(accepted);
     let (_, accepted) = handshake(&impostor, &required, "localhost");
-    assert!(accepted.is_err());
+    assert_refused(accepted);
     let (connected, accepted) = handshake(&authenticated, &required, "localhost");
     connected.unwrap();
     assert_eq!(
@@ -245,7 +308,7 @@ fn servers_verify_client_certificates_as_their_policy_asks() {
         connected.unwrap();
         accepted.unwrap();
         let (_, accepted) = handshake(&impostor, &peer, "localhost");
-        assert!(accepted.is_err());
+        assert_refused(accepted);
         let (connected, accepted) = handshake(&authenticated, &peer, "localhost");
         connected.unwrap();
         accepted.unwrap();
@@ -264,7 +327,7 @@ fn the_system_store_does_not_trust_a_self_signed_server() {
     let system =
         Connector::new(&Configuration::new().with_trust_store(TrustStore::system())).unwrap();
     let (client, _) = handshake(&system, &acceptor, "localhost");
-    assert!(client.is_err());
+    assert_refused(client);
     // Explicit certificates are trusted alongside the system's.
     let both = Connector::new(
         &Configuration::new().with_trust_store(server.trust_store().with_system(true).unwrap()),
@@ -435,12 +498,24 @@ fn alpn_protocols_are_set_once_on_the_provider() {
             ErrorKind::InvalidInput
         );
     }
-    // 255 identifiers of 255 bytes, each with its length byte, encode in 65280 bytes; one more of 254 bytes reaches 65535, the most a list can hold.
+    // 32 identifiers of 255 bytes, each with its length byte, encode in 8192 bytes, the longest list accepted; it still fits in a client hello and is negotiated.
     let long = [b'x'; 255];
-    let mut protocols = vec![&long[..]; 256];
-    protocols[255] = &long[..254];
-    connector.with_alpn_protocols(&protocols).unwrap();
-    protocols[255] = &long[..];
+    let mut last = long;
+    last[0] = b'y';
+    let mut protocols = vec![&long[..]; 31];
+    protocols.push(&last[..]);
+    let longest = connector.with_alpn_protocols(&protocols).unwrap();
+    let (client, accepted) = handshake(
+        &longest,
+        &acceptor.with_alpn_protocols(&[&last[..]]).unwrap(),
+        "localhost",
+    );
+    assert_eq!(
+        client.unwrap().negotiated_protocol.as_deref(),
+        Some(&last[..])
+    );
+    accepted.unwrap();
+    protocols.push(b"z");
     assert_eq!(
         kind(connector.with_alpn_protocols(&protocols)),
         ErrorKind::InvalidInput

@@ -35,7 +35,7 @@ pub(super) fn default_provider() -> Arc<CryptoProvider> {
 ///
 /// # Errors
 ///
-/// `InvalidInput` without a trust store, unless verification is [`Verification::None`]; `InvalidInput` when `provider` supports neither TLS version, or the identity's key is unusable or does not match its certificate; `InvalidData` for a trusted certificate that does not parse; `NotFound` when the system's store gives no certificates and none were given explicitly. Sources are rustls's or rustls-native-certs's errors.
+/// `InvalidInput` without a trust store, unless verification is [`Verification::None`]; `InvalidInput` when `provider` supports neither TLS version, or the identity's key is unusable or does not match its certificate; `InvalidData` for a trusted certificate that does not parse; `NotFound` when the system's store gives no certificates and none were given explicitly. Errors from rustls or rustls-native-certs are the source; the others have none.
 pub fn client_config(
     configuration: &Configuration,
     provider: Arc<CryptoProvider>,
@@ -57,6 +57,7 @@ pub fn client_config(
             builder.with_webpki_verifier(
                 WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
                     .build()
+                    // `root_store` never returns an empty store, and no revocation lists are given, so no error that rustls 0.23.49 defines can occur.
                     .expect("a verifier builds from a nonempty root store"),
             )
         }
@@ -78,7 +79,7 @@ pub fn client_config(
 ///
 /// # Errors
 ///
-/// `InvalidInput` without an identity, for `Peer` or `Required` verification without a trust store, when `provider` supports neither TLS version, or when the identity's key is unusable or does not match its certificate; `InvalidData` for a trusted certificate that does not parse; `NotFound` when the system's store gives no certificates and none were given explicitly. Sources are rustls's or rustls-native-certs's errors.
+/// `InvalidInput` without an identity, for `Peer` or `Required` verification without a trust store, when `provider` supports neither TLS version, or when the identity's key is unusable or does not match its certificate; `InvalidData` for a trusted certificate that does not parse; `NotFound` when the system's store gives no certificates and none were given explicitly. Errors from rustls or rustls-native-certs are the source; the others have none.
 pub fn server_config(
     configuration: &Configuration,
     provider: Arc<CryptoProvider>,
@@ -104,6 +105,7 @@ pub fn server_config(
             builder.with_client_cert_verifier(
                 verifier
                     .build()
+                    // `root_store` never returns an empty store, and no revocation lists are given, so no error that rustls 0.23.49 defines can occur.
                     .expect("a verifier builds from a nonempty root store"),
             )
         }
@@ -113,7 +115,10 @@ pub fn server_config(
         .map_err(configuration_error)
 }
 
-/// Copy ALPN identifiers, refusing those that RFC 7301 cannot encode: each is 1 to 255 bytes, and the list, with a length byte before each, fits in 65535 bytes.
+/// The longest ALPN list accepted, counting a length byte before each identifier. RFC 7301 allows 65535 bytes, but a client hello carries the list among its other extensions, which share one 65535-byte block, so a list near that size cannot be sent.
+const ALPN_LIST_LIMIT: usize = 8192;
+
+/// Copy ALPN identifiers, refusing those that cannot be sent: each is 1 to 255 bytes, and the list, with a length byte before each, is at most [`ALPN_LIST_LIMIT`] bytes.
 pub(super) fn alpn_protocols(protocols: &[&[u8]]) -> io::Result<Vec<Vec<u8>>> {
     let mut encoded = 0;
     for protocol in protocols {
@@ -124,7 +129,7 @@ pub(super) fn alpn_protocols(protocols: &[&[u8]]) -> io::Result<Vec<Vec<u8>>> {
         }
         encoded += 1 + protocol.len();
     }
-    if encoded > usize::from(u16::MAX) {
+    if encoded > ALPN_LIST_LIMIT {
         return Err(invalid_input("the ALPN protocol list is too long"));
     }
     Ok(protocols.iter().map(|protocol| protocol.to_vec()).collect())
@@ -146,7 +151,7 @@ fn chain(identity: &Identity) -> Vec<CertificateDer<'static>> {
     identity.chain().iter().map(certificate).collect()
 }
 
-// The copy belongs to rustls from here; pki-types zeroes it when rustls drops it.
+// The copy belongs to rustls from here. rustls's own key providers zero it once they have parsed it; a key provider that an application installs might not.
 fn key(key: &PrivateKey) -> PrivateKeyDer<'static> {
     let der = key.as_der().to_vec();
     match key.format() {

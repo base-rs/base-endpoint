@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-use super::Connection;
+use super::{Connection, plaintext_error};
 use crate::{
     stream::{ReadableStream, WritableStream},
     tls::TlsDuplex,
@@ -61,7 +61,7 @@ mod tests;
 
 /// `None` when a failed plaintext read would block, otherwise its error.
 ///
-/// `kind` decodes an OS error through a call that could unwind, so if the error were dropped normally, an unwinding path would have to drop it; whenever other code in the crate keeps that drop out of line, the error is then stored to memory on every read. Only an OS error makes the call, and only a custom error owns anything, so the error is held in `ManuallyDrop` and only a custom one is dropped.
+/// `kind` decodes an OS error through a call that could unwind, so if the error were dropped normally, an unwinding path would have to drop it; whenever other code in the crate keeps that drop out of line, the error is then stored to memory on every read. Only an OS error makes the call, and only a custom error owns anything: [`io::Error::get_ref`] is `Some` exactly for errors built from another error, the only representation that allocates. So the error is held in `ManuallyDrop` and only a custom one is dropped; if std ever added another owning representation, this would leak it, not misbehave.
 #[inline(always)]
 fn failed_read(error: io::Error) -> Option<io::Error> {
     let error = ManuallyDrop::new(error);
@@ -338,7 +338,7 @@ impl Shared {
             }
             Err(error) => match failed_read(error) {
                 None => state.failure.as_ref().map(|failure| Err(failure.error())),
-                Some(error) => Some(Err(error.into())),
+                Some(error) => Some(Err(plaintext_error(error).into())),
             },
         }
     }
