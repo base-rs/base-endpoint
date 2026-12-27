@@ -32,6 +32,21 @@
 //! }
 //! ```
 
+mod certificate;
+mod configuration;
+mod identity;
+mod pem;
+mod private_key;
+mod trust_store;
+mod verification;
+
+pub use certificate::Certificate;
+pub use configuration::Configuration;
+pub use identity::Identity;
+pub use private_key::{KeyFormat, PrivateKey};
+pub use trust_store::TrustStore;
+pub use verification::Verification;
+
 mod tls_accept;
 mod tls_client_endpoint;
 mod tls_connect;
