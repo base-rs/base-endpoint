@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-use super::RustlsConnection;
+use super::Connection;
 use crate::{
     stream::{ReadableStream, WritableStream},
     tls::TlsDuplex,
@@ -23,7 +23,7 @@ use std::{
 
 const CAPACITY: usize = 16 * 1024;
 
-impl<S> TlsDuplex<S> for RustlsConnection<S::Socket>
+impl<S> TlsDuplex<S> for Connection<S::Socket>
 where
     S: SocketStreamReading + SocketStreamWriting + SocketClose + ?Sized,
     S::Socket: 'static,
@@ -51,7 +51,7 @@ where
         T: Send,
         E: From<OperationError> + From<io::Error> + Send,
     {
-        RustlsConnection::with_duplex(self, scheduler, cancellation, application)
+        Connection::with_duplex(self, scheduler, cancellation, application)
     }
 }
 
@@ -466,7 +466,7 @@ impl WritableStream for EncryptedSocketStreamWriter<'_> {
     /// closed, the half-close continues in the background while the
     /// application runs, and a later call reports its outcome. A failed
     /// half-close is reported only to `finish`, not by
-    /// [`with_duplex`](RustlsConnection::with_duplex), and input keeps working.
+    /// [`with_duplex`](Connection::with_duplex), and input keeps working.
     ///
     /// This is the only wait for this `close_notify`: teardown does not wait
     /// for it again. If the application returns with the half-close unfinished,
@@ -509,7 +509,7 @@ impl WritableStream for EncryptedSocketStreamWriter<'_> {
     }
 }
 
-impl<C: Send + 'static> RustlsConnection<C> {
+impl<C: Send + 'static> Connection<C> {
     /// Run an application with independent plaintext directions. Reads and
     /// writes drive retained I/O futures directly; this future supervises
     /// control output and joins persistent scheduler lanes. No task is spawned.

@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-//! Provider-neutral TLS handshakes, stream I/O and endpoint composition. The optional `rustls` feature supplies a concrete provider in `tls::rustls`. Applications select trust stores and credentials through provider configuration.
+//! Provider-neutral TLS handshakes, stream I/O and endpoint composition. The `tls` feature supplies the default provider: [`Connector`], [`Acceptor`] and [`Connection`]. Applications select trust stores and credentials through provider configuration.
 //!
 //! Client connectors authenticate the peer's certificate and requested server identity. Server acceptors apply their configured certificate and client-authentication policy. Providers own TLS configuration, trust roots, credentials, protocol versions, ALPN offers and selection, TLS I/O, shutdown and failed-handshake cleanup; application code can retain concrete configuration types without erasing them into a shared options map.
 //!
@@ -12,7 +12,7 @@
 //! For example, application code can configure a provider elsewhere and compose it without naming a TLS backend:
 //!
 //! ```rust
-//! use base_endpoint::{ConnectEndpoint, tls::{TlsClientEndpoint, TlsConnector}};
+//! use base_endpoint::{ConnectEndpoint, tls::{TlsClientEndpoint, TlsConnect}};
 //! use base_scheduler::{Cancellation, OperationResult};
 //!
 //! async fn secure_connection<S, E, T>(
@@ -25,40 +25,16 @@
 //! where
 //!     S: Sync,
 //!     E: ConnectEndpoint<S>,
-//!     T: TlsConnector<S, E::Connection>,
+//!     T: TlsConnect<S, E::Connection>,
 //! {
 //!     TlsClientEndpoint::new(endpoint, connector, server_name)
 //!         .connect(scheduler, cancellation).await
 //! }
 //! ```
-//!
-//! # Rustls
-//!
-//! Enable the optional `rustls` Cargo feature to use `tls::rustls::{RustlsConnector, RustlsAcceptor, RustlsConnection}`. The providers accept shared rustls configurations, so applications select certificate trust roots, credentials, client authentication, protocol versions and ALPN. The feature enables rustls's ring crypto provider and TLS 1.2/1.3 support; configurations may also use another explicitly selected rustls crypto provider. No trust roots are loaded implicitly.
-//!
-//! ```rust
-//! # #[cfg(feature = "rustls")]
-//! # fn example(client_config: rustls::ClientConfig, server_config: rustls::ServerConfig) {
-//! use base_endpoint::{AddressEndpoint, HostEndpoint, tls::{TlsClientEndpoint, TlsServerEndpoint,
-//!     rustls::{RustlsAcceptor, RustlsConnector}}};
-//! use std::sync::Arc;
-//!
-//! let client = TlsClientEndpoint::new(
-//!     HostEndpoint::new("example.com", 443),
-//!     RustlsConnector::new(Arc::new(client_config)),
-//!     "example.com",
-//! );
-//! let server = TlsServerEndpoint::new(
-//!     AddressEndpoint::new("127.0.0.1:8443".parse().unwrap()),
-//!     RustlsAcceptor::new(Arc::new(server_config)),
-//! );
-//! // Use the same connect/bind traits as plain endpoints.
-//! # }
-//! ```
 
-mod tls_acceptor;
+mod tls_accept;
 mod tls_client_endpoint;
-mod tls_connector;
+mod tls_connect;
 mod tls_duplex;
 mod tls_listener;
 mod tls_server_endpoint;
@@ -66,9 +42,9 @@ mod tls_session;
 mod tls_stream;
 mod tls_transport;
 
-pub use tls_acceptor::TlsAcceptor;
+pub use tls_accept::TlsAccept;
 pub use tls_client_endpoint::TlsClientEndpoint;
-pub use tls_connector::TlsConnector;
+pub use tls_connect::TlsConnect;
 pub use tls_duplex::TlsDuplex;
 pub use tls_listener::TlsListener;
 pub use tls_server_endpoint::TlsServerEndpoint;
@@ -76,5 +52,23 @@ pub use tls_session::TlsSession;
 pub use tls_stream::TlsStream;
 pub use tls_transport::TlsTransport;
 
+#[cfg(feature = "tls")]
+mod acceptor;
+#[cfg(feature = "tls")]
+mod connection;
+#[cfg(feature = "tls")]
+mod connector;
+
+#[cfg(feature = "tls")]
+#[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
+pub use acceptor::Acceptor;
+#[cfg(feature = "tls")]
+#[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
+pub use connection::{Connection, EncryptedSocketStreamReader, EncryptedSocketStreamWriter};
+#[cfg(feature = "tls")]
+#[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
+pub use connector::Connector;
+
 #[cfg(feature = "rustls")]
+#[cfg_attr(docsrs, doc(cfg(feature = "rustls")))]
 pub mod rustls;

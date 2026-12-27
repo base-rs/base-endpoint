@@ -77,7 +77,7 @@ impl SocketStreamWriter for ShortWriter {
     }
 }
 
-fn client_state() -> Connection {
+fn client_state() -> ::rustls::Connection {
     let config = ::rustls::ClientConfig::builder()
         .with_root_certificates(::rustls::RootCertStore::empty())
         .with_no_client_auth();
@@ -97,7 +97,7 @@ fn cancelling_partial_ciphertext_output_resumes_without_losing_or_duplicating_by
         while state.wants_write() {
             state.write_tls(&mut expected).unwrap();
         }
-        let mut connection = RustlsConnection::new((), state);
+        let mut connection = Connection::new((), state);
         connection.outgoing = expected.clone();
         let mut writer = ShortWriter {
             cancel_at: Some(14),
@@ -126,7 +126,7 @@ fn cancelling_partial_ciphertext_output_resumes_without_losing_or_duplicating_by
 #[test]
 fn zero_progress_writes_report_write_zero_and_retain_the_pending_record() {
     block_on(async {
-        let mut connection = RustlsConnection::new((), client_state());
+        let mut connection = Connection::new((), client_state());
         let mut writer = ShortWriter {
             zero: true,
             ..Default::default()

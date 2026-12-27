@@ -6,7 +6,7 @@ use base_scheduler::{Cancellation, OperationResult};
 use std::future::Future;
 
 /// An explicitly configured TLS client provider over an owned transport `C`. `S` supplies any execution or I/O capabilities the provider needs; neither input is required to be a scheduler socket.
-pub trait TlsConnector<S: ?Sized, C>: Send + Sync {
+pub trait TlsConnect<S: ?Sized, C>: Send + Sync {
     /// An authenticated TLS connection with provider-specific application I/O.
     type Connection: TlsSession;
 

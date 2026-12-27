@@ -1,14 +1,14 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-use super::TlsSession;
+use super::{TlsSession, TlsTransport};
 use base_scheduler::{Cancellation, OperationResult};
 use std::{future::Future, io};
 
 /// Sequential TLS application I/O, independent of a particular TLS provider. `S` supplies explicit execution/I/O capabilities. A stream owns its transport and TLS state; no background task or split reader/writer is implied.
 ///
 /// Await operations after cooperative cancellation before closing. Write acceptance and delivery are separate: `write` reports the accepted plaintext prefix, while `flush` drives its encrypted output. Cancellation must preserve queued output without replaying already accepted plaintext. Fatal TLS or transport errors require closing or aborting the stream.
-pub trait TlsStream<S: ?Sized>: TlsSession {
+pub trait TlsStream<S: ?Sized>: TlsSession + TlsTransport {
     /// Read a possibly short plaintext prefix. A nonempty destination returns zero after an authenticated TLS close notification. Unexpected transport EOF reports `UnexpectedEof` after buffered plaintext is consumed. Empty storage returns zero after checking cancellation.
     fn read(
         &mut self,

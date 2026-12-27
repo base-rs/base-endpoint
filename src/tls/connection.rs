@@ -1,9 +1,8 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-use super::tls_error;
 use crate::tls::{TlsSession, TlsStream, TlsTransport};
-use ::rustls::{Connection, pki_types::CertificateDer};
+use ::rustls::pki_types::CertificateDer;
 use base_scheduler::{
     Cancellation, OperationError, OperationResult, SocketClose, SocketStreamReader,
     SocketStreamReading, SocketStreamWriter, SocketStreamWriting,
@@ -12,16 +11,48 @@ use std::io::{self, BufRead, Read, Write};
 
 const BUFFER_SIZE: usize = 16 * 1024;
 
+pub(super) fn tls_error(error: ::rustls::Error) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error)
+}
+
+// Complete a handshake on `socket`, closing it when `state` could not be created or the handshake fails.
+pub(super) async fn establish<S>(
+    scheduler: &S,
+    socket: S::Socket,
+    state: OperationResult<::rustls::Connection>,
+    cancellation: &Cancellation,
+) -> OperationResult<Connection<S::Socket>>
+where
+    S: SocketStreamReading + SocketStreamWriting + SocketClose + ?Sized,
+    S::Socket: 'static,
+{
+    let state = match state {
+        Ok(state) => state,
+        Err(error) => {
+            let _ = scheduler.socket_close(socket).await;
+            return Err(error);
+        }
+    };
+    let mut connection = Connection::new(socket, state);
+    match connection.handshake(scheduler, cancellation).await {
+        Ok(()) => Ok(connection),
+        Err(error) => {
+            let _ = connection.abort(scheduler).await;
+            Err(error)
+        }
+    }
+}
+
 mod duplex;
 pub use duplex::{EncryptedSocketStreamReader, EncryptedSocketStreamWriter};
 
-/// An established rustls connection owning its scheduler socket and TLS buffers. Sequential operations take the compatible scheduler explicitly; `with_duplex` additionally supervises concurrent plaintext directions. Await operations after cooperative cancellation before closing; dropping an operation provides no asynchronous retirement guarantee.
+/// An established TLS connection owning its scheduler socket and TLS buffers. Sequential operations take the compatible scheduler explicitly; `with_duplex` additionally supervises concurrent plaintext directions. Await operations after cooperative cancellation before closing; dropping an operation provides no asynchronous retirement guarantee.
 ///
 /// `write` reports the plaintext bytes accepted into TLS buffering. Follow it with `flush` to send the final buffered data. Cancellation while flushing preserves the exact unsent ciphertext for a later flush; never replay already accepted plaintext. A TLS protocol error is fatal, and a transport error may also make continued use impossible.
 #[derive(Debug)]
-pub struct RustlsConnection<C> {
+pub struct Connection<C> {
     socket: C,
-    state: Connection,
+    state: ::rustls::Connection,
     incoming: Vec<u8>,
     incoming_start: usize,
     incoming_end: usize,
@@ -30,8 +61,8 @@ pub struct RustlsConnection<C> {
     write_closed: bool,
 }
 
-impl<C> RustlsConnection<C> {
-    pub(super) fn new(socket: C, mut state: Connection) -> Self {
+impl<C> Connection<C> {
+    fn new(socket: C, mut state: ::rustls::Connection) -> Self {
         state.set_buffer_limit(Some(BUFFER_SIZE));
         Self {
             socket,
@@ -45,8 +76,8 @@ impl<C> RustlsConnection<C> {
         }
     }
 
-    /// Borrow the underlying socket to inspect its addresses. Application data must pass through the TLS connection.
-    pub fn socket(&self) -> &C {
+    /// Borrow the underlying transport, for example to inspect its addresses. Application data must pass through the TLS connection. [`TlsTransport`] provides the same for generic code.
+    pub fn transport(&self) -> &C {
         &self.socket
     }
 
@@ -55,7 +86,7 @@ impl<C> RustlsConnection<C> {
         self.state.peer_certificates()
     }
 
-    pub(super) async fn handshake<S>(
+    async fn handshake<S>(
         &mut self,
         scheduler: &S,
         cancellation: &Cancellation,
@@ -294,21 +325,21 @@ impl<C> RustlsConnection<C> {
     }
 }
 
-impl<C> TlsTransport for RustlsConnection<C> {
+impl<C> TlsTransport for Connection<C> {
     type Transport = C;
 
     fn transport(&self) -> &C {
-        &self.socket
+        Connection::transport(self)
     }
 }
 
-impl<C: Send> TlsSession for RustlsConnection<C> {
+impl<C: Send> TlsSession for Connection<C> {
     fn negotiated_protocol(&self) -> Option<&[u8]> {
         self.state.alpn_protocol()
     }
 }
 
-impl<S> TlsStream<S> for RustlsConnection<S::Socket>
+impl<S> TlsStream<S> for Connection<S::Socket>
 where
     S: SocketStreamReading + SocketStreamWriting + SocketClose + ?Sized,
     S::Socket: 'static,

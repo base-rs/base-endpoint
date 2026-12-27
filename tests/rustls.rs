@@ -6,9 +6,8 @@
 use base_endpoint::{
     AddressEndpoint, BindEndpoint, BindOptions, ConnectEndpoint,
     tls::{
-        TlsAcceptor, TlsClientEndpoint, TlsConnector, TlsDuplex, TlsServerEndpoint, TlsSession,
-        TlsStream,
-        rustls::{RustlsAcceptor, RustlsConnector},
+        Acceptor, Connector, TlsAccept, TlsClientEndpoint, TlsConnect, TlsDuplex,
+        TlsServerEndpoint, TlsSession, TlsStream,
     },
 };
 use base_scheduler::{
@@ -122,7 +121,7 @@ where
                 let (client_config, server_config) = configs(tls12);
                 let server = TlsServerEndpoint::new(
                     AddressEndpoint::new("127.0.0.1:0".parse().unwrap()),
-                    RustlsAcceptor::new(server_config),
+                    Acceptor::from_rustls(server_config),
                 );
                 let mut listeners = server
                     .bind(scheduler, BindOptions::default(), &Cancellation::never())
@@ -132,7 +131,7 @@ where
                 let address = scheduler.socket_local_address(listener.listener()).unwrap();
                 let client = TlsClientEndpoint::new(
                     AddressEndpoint::new(address),
-                    RustlsConnector::new(client_config),
+                    Connector::from_rustls(client_config),
                     if tls12 { "127.0.0.1" } else { "localhost" },
                 );
                 let payload = (0..100_003)
@@ -162,7 +161,7 @@ where
                     assert_eq!(connection.peer_certificates().unwrap().len(), 1);
                     assert_eq!(
                         scheduler
-                            .socket_local_address(connection.socket())
+                            .socket_local_address(connection.transport())
                             .unwrap()
                             .ip(),
                         address.ip()
@@ -274,7 +273,7 @@ where
                 let (client_config, server_config) = configs(tls12);
                 let server = TlsServerEndpoint::new(
                     AddressEndpoint::new("127.0.0.1:0".parse().unwrap()),
-                    RustlsAcceptor::new(server_config),
+                    Acceptor::from_rustls(server_config),
                 );
                 let listener = server
                     .bind(scheduler, BindOptions::default(), &Cancellation::never())
@@ -392,7 +391,7 @@ fn client_interoperates_with_blocking_rustls_and_reports_truncated_tls() {
             });
             let client = TlsClientEndpoint::new(
                 AddressEndpoint::new(address),
-                RustlsConnector::new(client_config),
+                Connector::from_rustls(client_config),
                 "localhost",
             );
             let mut connection = client
@@ -434,7 +433,7 @@ fn server_interoperates_with_blocking_rustls_client() {
         let (client_config, server_config) = configs(false);
         let server = TlsServerEndpoint::new(
             AddressEndpoint::new("127.0.0.1:0".parse().unwrap()),
-            RustlsAcceptor::new(server_config),
+            Acceptor::from_rustls(server_config),
         );
         let listener = server
             .bind(&scheduler, BindOptions::default(), &Cancellation::never())
@@ -502,7 +501,7 @@ fn invalid_names_untrusted_certificates_and_alpn_mismatch_fail_without_plaintext
             }
             let server = TlsServerEndpoint::new(
                 AddressEndpoint::new("127.0.0.1:0".parse().unwrap()),
-                RustlsAcceptor::new(server_config),
+                Acceptor::from_rustls(server_config),
             );
             let listener = server
                 .bind(&scheduler, BindOptions::default(), &Cancellation::never())
@@ -517,7 +516,7 @@ fn invalid_names_untrusted_certificates_and_alpn_mismatch_fail_without_plaintext
             };
             let client = TlsClientEndpoint::new(
                 AddressEndpoint::new(address),
-                RustlsConnector::new(client_config),
+                Connector::from_rustls(client_config),
                 name,
             );
             let (client_result, server_result) = zip(
@@ -563,7 +562,7 @@ fn cancellation_during_client_handshake_closes_the_plain_transport() {
         });
         let client = TlsClientEndpoint::new(
             AddressEndpoint::new(address),
-            RustlsConnector::new(client_config),
+            Connector::from_rustls(client_config),
             "localhost",
         );
         assert!(matches!(
@@ -599,11 +598,11 @@ fn precancelled_providers_close_consumed_transports() {
             let cancellation = Cancellation::new();
             cancellation.cancel();
             let result = if client {
-                RustlsConnector::new(client_config)
+                Connector::from_rustls(client_config)
                     .connect(&scheduler, socket, "localhost", &cancellation)
                     .await
             } else {
-                RustlsAcceptor::new(server_config)
+                Acceptor::from_rustls(server_config)
                     .accept(&scheduler, socket, &cancellation)
                     .await
             };
@@ -632,7 +631,7 @@ fn cancelled_stream_operations_and_close_preserve_cancellation_and_close_the_tra
         let (client_config, server_config) = configs(false);
         let server = TlsServerEndpoint::new(
             AddressEndpoint::new("127.0.0.1:0".parse().unwrap()),
-            RustlsAcceptor::new(server_config),
+            Acceptor::from_rustls(server_config),
         );
         let listener = server
             .bind(&scheduler, BindOptions::default(), &Cancellation::never())
@@ -642,7 +641,7 @@ fn cancelled_stream_operations_and_close_preserve_cancellation_and_close_the_tra
         let address = scheduler.socket_local_address(listener.listener()).unwrap();
         let client = TlsClientEndpoint::new(
             AddressEndpoint::new(address),
-            RustlsConnector::new(client_config),
+            Connector::from_rustls(client_config),
             "localhost",
         );
         let server_work = async {
@@ -711,7 +710,7 @@ fn server_handshake_reports_eof_and_handles_cancellation_while_waiting_for_clien
             let (client_config, server_config) = configs(false);
             let server = TlsServerEndpoint::new(
                 AddressEndpoint::new("127.0.0.1:0".parse().unwrap()),
-                RustlsAcceptor::new(server_config),
+                Acceptor::from_rustls(server_config),
             );
             let listener = server
                 .bind(&scheduler, BindOptions::default(), &Cancellation::never())
@@ -784,7 +783,7 @@ fn supplied_rustls_configuration_supports_mutual_tls_and_no_alpn() {
             .unwrap();
         let server = TlsServerEndpoint::new(
             AddressEndpoint::new("127.0.0.1:0".parse().unwrap()),
-            RustlsAcceptor::new(Arc::new(server_config)),
+            Acceptor::from_rustls(Arc::new(server_config)),
         );
         let listener = server
             .bind(&scheduler, BindOptions::default(), &Cancellation::never())
@@ -794,7 +793,7 @@ fn supplied_rustls_configuration_supports_mutual_tls_and_no_alpn() {
         let address = scheduler.socket_local_address(listener.listener()).unwrap();
         let client = TlsClientEndpoint::new(
             AddressEndpoint::new(address),
-            RustlsConnector::new(Arc::new(client_config)),
+            Connector::from_rustls(Arc::new(client_config)),
             "localhost",
         );
         let server_work = async {
@@ -864,7 +863,7 @@ fn duplex_stream_interoperates_with_blocking_peer_under_backpressure() {
                 .timeout(Duration::from_secs(15), async {
                     let endpoint = TlsClientEndpoint::new(
                         AddressEndpoint::new(address),
-                        RustlsConnector::new(client_config),
+                        Connector::from_rustls(client_config),
                         "localhost",
                     );
                     let connection = endpoint
@@ -962,7 +961,7 @@ fn duplex_io_runs_without_polling_its_supervisor() {
                     let cancel = Cancellation::never();
                     let connection = TlsClientEndpoint::new(
                         AddressEndpoint::new(address),
-                        RustlsConnector::new(client_config),
+                        Connector::from_rustls(client_config),
                         "localhost",
                     )
                     .connect(&scheduler, &cancel)
@@ -1041,7 +1040,7 @@ fn duplex_lifetime_cancellation_wakes_a_read_with_an_independent_signal() {
             .timeout(Duration::from_secs(15), async {
                 let endpoint = TlsClientEndpoint::new(
                     AddressEndpoint::new(address),
-                    RustlsConnector::new(client_config),
+                    Connector::from_rustls(client_config),
                     "localhost",
                 );
                 let connection = endpoint
@@ -1092,7 +1091,7 @@ fn duplex_input_reports_tls_truncation_after_consuming_authenticated_plaintext()
     });
     block_on(async {
         scheduler.timeout(Duration::from_secs(15), async {
-            let endpoint = TlsClientEndpoint::new(AddressEndpoint::new(address), RustlsConnector::new(client_config), "localhost");
+            let endpoint = TlsClientEndpoint::new(AddressEndpoint::new(address), Connector::from_rustls(client_config), "localhost");
             let connection = endpoint.connect(&scheduler, &Cancellation::never()).await.unwrap();
             connection.with_duplex(&scheduler, &Cancellation::never(), |mut reader, _writer| async move {
                 let mut data = [0; 3];
@@ -1160,7 +1159,7 @@ fn duplex_immediate_reads_reach_the_transport_without_waiting() {
             .timeout(Duration::from_secs(15), async {
                 let endpoint = TlsClientEndpoint::new(
                     AddressEndpoint::new(address),
-                    RustlsConnector::new(client_config),
+                    Connector::from_rustls(client_config),
                     "localhost",
                 );
                 let connection = endpoint
@@ -1254,7 +1253,7 @@ fn finish_round_trip(tls12: bool, size: usize) {
             .timeout(Duration::from_secs(15), async {
                 let endpoint = TlsClientEndpoint::new(
                     AddressEndpoint::new(address),
-                    RustlsConnector::new(client_config),
+                    Connector::from_rustls(client_config),
                     "localhost",
                 );
                 let connection = endpoint
@@ -1348,7 +1347,7 @@ fn duplex_finish_after_the_peer_has_closed_delivers_the_reply() {
                 .timeout(Duration::from_secs(15), async {
                     let endpoint = TlsClientEndpoint::new(
                         AddressEndpoint::new(address),
-                        RustlsConnector::new(client_config),
+                        Connector::from_rustls(client_config),
                         "localhost",
                     );
                     let connection = endpoint

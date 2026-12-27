@@ -1,33 +1,37 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-use super::{RustlsConnection, establish, tls_error};
-use crate::tls::TlsAcceptor;
+use super::{
+    Connection, TlsAccept,
+    connection::{establish, tls_error},
+};
 use ::rustls::{ServerConfig, ServerConnection};
 use base_scheduler::{
     Cancellation, OperationResult, SocketClose, SocketStreamReading, SocketStreamWriting,
 };
 use std::sync::Arc;
 
-/// A rustls server provider using application-supplied certificates, client-authentication policy and ALPN configuration.
+/// The default TLS server provider, applying its configured identity, client-authentication policy and ALPN selection.
 #[derive(Clone, Debug)]
-pub struct RustlsAcceptor {
+pub struct Acceptor {
     config: Arc<ServerConfig>,
 }
 
-impl RustlsAcceptor {
-    /// Share an explicitly configured rustls server configuration.
-    pub fn new(config: Arc<ServerConfig>) -> Self {
+impl Acceptor {
+    /// Share an explicitly configured rustls server configuration, which may use any rustls crypto provider.
+    #[cfg(feature = "rustls")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "rustls")))]
+    pub fn from_rustls(config: Arc<ServerConfig>) -> Self {
         Self { config }
     }
 }
 
-impl<S> TlsAcceptor<S, S::Socket> for RustlsAcceptor
+impl<S> TlsAccept<S, S::Socket> for Acceptor
 where
     S: SocketStreamReading + SocketStreamWriting + SocketClose + ?Sized,
     S::Socket: 'static,
 {
-    type Connection = RustlsConnection<S::Socket>;
+    type Connection = Connection<S::Socket>;
 
     async fn accept(
         &self,

@@ -3,7 +3,7 @@
 
 use base_endpoint::{
     BindEndpoint, BindOptions, CompositeEndpoint, ConnectEndpoint,
-    tls::{TlsAcceptor, TlsClientEndpoint, TlsConnector, TlsServerEndpoint, TlsSession},
+    tls::{TlsAccept, TlsClientEndpoint, TlsConnect, TlsServerEndpoint, TlsSession},
 };
 use base_scheduler::{Cancellation, OperationResult};
 use futures_lite::future::block_on;
@@ -75,7 +75,7 @@ impl TlsSession for MemorySession {
     }
 }
 
-impl TlsConnector<(), String> for SimulatedMemoryTls {
+impl TlsConnect<(), String> for SimulatedMemoryTls {
     type Connection = MemorySession;
 
     async fn connect(
@@ -91,7 +91,7 @@ impl TlsConnector<(), String> for SimulatedMemoryTls {
     }
 }
 
-impl TlsAcceptor<(), String> for SimulatedMemoryTls {
+impl TlsAccept<(), String> for SimulatedMemoryTls {
     type Connection = MemorySession;
 
     async fn accept(

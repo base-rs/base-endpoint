@@ -72,6 +72,7 @@
 //! The [`tls`] module composes these endpoints with provider-neutral TLS, including an optional rustls provider. The [`stream`] module describes plaintext byte I/O for established transports.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
 
 /// Compiles and runs the readme examples as doctests.

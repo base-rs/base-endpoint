@@ -11,11 +11,8 @@
 use base_endpoint::{
     stream::{ReadableStream, WritableStream},
     tls::{
-        TlsAcceptor, TlsConnector,
-        rustls::{
-            EncryptedSocketStreamReader, EncryptedSocketStreamWriter, RustlsAcceptor,
-            RustlsConnection, RustlsConnector,
-        },
+        Acceptor, Connection, Connector, EncryptedSocketStreamReader, EncryptedSocketStreamWriter,
+        TlsAccept, TlsConnect,
     },
 };
 use base_scheduler::{
@@ -490,8 +487,8 @@ fn stall<F: Future + ?Sized>(memory: &Memory, peer: &mut Peer, mut future: Pin<&
     }
 }
 
-fn connect(memory: &Memory, peer: &mut Peer) -> RustlsConnection<()> {
-    let connector = RustlsConnector::new(Arc::new(client_config()));
+fn connect(memory: &Memory, peer: &mut Peer) -> Connection<()> {
+    let connector = Connector::from_rustls(Arc::new(client_config()));
     let connection = run(
         memory,
         peer,
@@ -537,7 +534,7 @@ fn invalid_provider_configurations_fail_before_handshake_and_close_the_socket() 
     let result = run(
         &memory,
         &mut peer,
-        RustlsConnector::new(Arc::new(client)).connect(
+        Connector::from_rustls(Arc::new(client)).connect(
             &memory,
             (),
             "localhost",
@@ -550,7 +547,7 @@ fn invalid_provider_configurations_fail_before_handshake_and_close_the_socket() 
     let result = run(
         &memory,
         &mut peer,
-        RustlsAcceptor::new(Arc::new(server)).accept(&memory, (), &Cancellation::never()),
+        Acceptor::from_rustls(Arc::new(server)).accept(&memory, (), &Cancellation::never()),
     );
     let OperationError::Io(error) = result.unwrap_err() else {
         panic!("expected an I/O-wrapped TLS error")
@@ -576,7 +573,7 @@ fn handshake_lane_and_transport_failures_abort_the_socket() {
         let memory = Memory::default();
         let mut peer = Peer::new();
         configure(&mut memory.faults());
-        let connector = RustlsConnector::new(Arc::new(client_config()));
+        let connector = Connector::from_rustls(Arc::new(client_config()));
         let result = run(
             &memory,
             &mut peer,

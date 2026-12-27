@@ -6,7 +6,7 @@ use base_scheduler::{Cancellation, OperationResult};
 use std::future::Future;
 
 /// An explicitly configured TLS server provider over an owned accepted transport `C`. Configuration includes the server identity, ALPN selection and any client-authentication policy.
-pub trait TlsAcceptor<S: ?Sized, C>: Send + Sync {
+pub trait TlsAccept<S: ?Sized, C>: Send + Sync {
     /// A TLS connection that satisfies the configured authentication policy, with provider-specific application I/O.
     type Connection: TlsSession;
 
