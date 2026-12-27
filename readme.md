@@ -67,6 +67,16 @@ Prepare a release with `cargo bake cargo:release:patch` (or `minor`, `major`, or
 
 See [releases.md](releases.md) for the full release history.
 
+### v0.7.0
+
+**Breaking changes**
+
+- base-endpoint requires base-scheduler 0.9, and base-scheduler-native and base-scheduler-tokio 0.9 for its tests, and its endpoints, connections and TLS take and return base-scheduler 0.9's types, so a crate using base-scheduler directly moves to 0.9 with it; base-scheduler 0.9.0's release notes describe its changes. ([#34](https://github.com/base-rs/base-endpoint/pull/34))
+
+**Changes**
+
+- Require base-scheduler 0.9, whose pools and owned reads hand out base-buffer 0.5's `OwnedBuffer`. ([#34](https://github.com/base-rs/base-endpoint/pull/34))
+
 ### v0.6.0
 
 **Breaking changes**
@@ -87,12 +97,6 @@ See [releases.md](releases.md) for the full release history.
 
 - Move to base-scheduler 0.7, and rename the vectored write cap to SLICE_COUNT_LIMIT. ([#30](https://github.com/base-rs/base-endpoint/pull/30))
 - Update bake to 0.30 and bake-cargo to 0.14. ([#29](https://github.com/base-rs/base-endpoint/pull/29))
-
-### v0.4.4
-
-- The rustls duplex's teardown now waits only for a `close_notify` it sends itself. When the writer has already queued one with `finish`, the application owns that wait: if it returns before the half-close completes, as a server does when its linger time passes with a client that has stopped reading, teardown cancels the lanes and closes the socket, discarding the ciphertext the socket has not accepted, which can include the end of earlier output, such as a response's tail, as well as `close_notify`, and `with_duplex` still reports the application's result. Previously teardown waited for that `close_notify` until it was delivered or the duplex's cancellation was cancelled. This narrows `finish`'s guarantee that an abandoned half-close completes in the background: it now does so only while the application runs, so an application that needs its output and `close_notify` delivered awaits `finish` to completion. The [design](design/tls-close-bound.md) records the options and decisions.
-- Update yanked serde and pin-project-lite lockfile entries to releases that are not yanked. ([#27](https://github.com/base-rs/base-endpoint/pull/27))
-- Bound the TLS duplex's close by its writer's finish, so that teardown does not wait again for a close_notify the application gave up on. ([#26](https://github.com/base-rs/base-endpoint/pull/26))
 
 <!-- bake-readme:releases:end -->
 
