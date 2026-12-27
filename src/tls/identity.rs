@@ -69,8 +69,8 @@ fn read_zeroized(path: &Path) -> io::Result<Zeroizing<Vec<u8>>> {
     let mut file = File::open(path)?;
     let size = file.metadata().map_or(0, |metadata| metadata.len());
     let mut contents = Zeroizing::new(Vec::with_capacity(usize::try_from(size).unwrap_or(0)));
-    file.read_to_end(&mut contents)?;
-    Ok(contents)
+    // Return the read's result directly: whether a directory fails to open or to read depends on the platform, so a separate error branch here would be covered on some platforms only.
+    file.read_to_end(&mut contents).map(|_| contents)
 }
 
 impl fmt::Debug for Identity {
