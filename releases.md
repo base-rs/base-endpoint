@@ -1,5 +1,19 @@
 # Releases
 
+## v0.8.0
+
+**Breaking changes**
+
+- `tls::rustls::{RustlsConnector, RustlsAcceptor, RustlsConnection, EncryptedSocketStreamReader, EncryptedSocketStreamWriter}` are now `tls::{Connector, Acceptor, Connection, EncryptedSocketStreamReader, EncryptedSocketStreamWriter}`, and the traits `TlsConnector` and `TlsAcceptor` are now `TlsConnect` and `TlsAccept`; rename them where they are used. ([#36](https://github.com/base-rs/base-endpoint/pull/36))
+- `Connector::new` and `Acceptor::new` now take a `&Configuration`. To keep passing a rustls `Arc<ClientConfig>` or `Arc<ServerConfig>`, call `from_rustls` instead, with the `rustls` feature. ([#36](https://github.com/base-rs/base-endpoint/pull/36))
+- the `rustls` feature now only adds rustls's types and turns on the new `tls` feature, which supplies the provider. Depend on `tls` unless you need rustls's types. With `rustls`, `tls::rustls` now re-exports the rustls crate, plus `client_config` and `server_config`; import rustls items through it to match base-endpoint's rustls version, which is now at least 0.23.49. ([#36](https://github.com/base-rs/base-endpoint/pull/36))
+- `TlsSession` requires `peer_certificates`, and `TlsStream` requires the new supertrait `TlsTransport`, so other implementations must add them; since `peer_certificates` returns `impl ExactSizeIterator`, `dyn TlsSession` is no longer possible, so code using it must become generic. The inherent `socket()` is now `transport()`, also available through `TlsTransport`, and the inherent `peer_certificates()` is now `TlsSession::peer_certificates()`, which yields each certificate's DER bytes. `Debug` output for the providers and connections no longer shows rustls's internals. ([#36](https://github.com/base-rs/base-endpoint/pull/36))
+- the default crypto provider is aws-lc-rs instead of ring. Builds need a C compiler, as before, and produce larger binaries; the first random draw in a process seeds aws-lc's generator, which takes about 16 ms of CPU once unless the application builds with `AWS_LC_SYS_NO_JITTER_ENTROPY=1`. If another crate in the same build turns on rustls's `ring` feature, rustls's `ClientConfig::builder()` and `ServerConfig::builder()` panic; name the provider with `builder_with_provider`, or move that crate to rustls's `aws_lc_rs` feature. base-endpoint no longer turns on rustls's `ring` feature, so code that uses `rustls::crypto::ring` must turn that feature on itself. To keep ring, install it with `CryptoProvider::install_default` before building a connector or acceptor. ([#36](https://github.com/base-rs/base-endpoint/pull/36))
+
+**Changes**
+
+- Configure and run TLS without naming its implementation, through `tls::Connector`, `tls::Acceptor`, `Configuration` and the new `TlsDuplex` trait, with aws-lc-rs as the default crypto provider. ([#36](https://github.com/base-rs/base-endpoint/pull/36))
+
 ## v0.7.0
 
 **Breaking changes**
