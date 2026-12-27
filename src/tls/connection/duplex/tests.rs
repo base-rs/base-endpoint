@@ -108,9 +108,13 @@ impl SocketStreamWriter for Recording {
 
 #[test]
 fn output_rustls_queues_after_a_half_close_is_discarded() {
-    let config = ::rustls::ClientConfig::builder()
-        .with_root_certificates(::rustls::RootCertStore::empty())
-        .with_no_client_auth();
+    let config = ::rustls::ClientConfig::builder_with_provider(Arc::new(
+        ::rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(::rustls::RootCertStore::empty())
+    .with_no_client_auth();
     // A fresh client wants to write its hello, standing in for any record
     // rustls queues after close_notify, such as an alert answering a peer.
     let tls: ::rustls::Connection = ::rustls::ClientConnection::new(
@@ -144,4 +148,38 @@ fn output_rustls_queues_after_a_half_close_is_discarded() {
     }
     assert!(writer.0.is_empty());
     assert!(!lock(&shared.state).tls.wants_write());
+}
+
+#[test]
+fn failed_reads_report_errors_other_than_would_block_and_drop_custom_ones() {
+    #[derive(Debug)]
+    struct Owned(Arc<AtomicBool>);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    impl std::fmt::Display for Owned {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("owned")
+        }
+    }
+    impl std::error::Error for Owned {}
+
+    let dropped = Arc::new(AtomicBool::new(false));
+    let custom = io::Error::new(io::ErrorKind::WouldBlock, Owned(dropped.clone()));
+    assert!(failed_read(custom).is_none());
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "a custom error is dropped, not leaked"
+    );
+    assert!(failed_read(io::ErrorKind::WouldBlock.into()).is_none());
+    let code = (0..20_000)
+        .find(|code| io::Error::from_raw_os_error(*code).kind() == io::ErrorKind::WouldBlock)
+        .expect("the platform has a would-block error code");
+    assert!(failed_read(io::Error::from_raw_os_error(code)).is_none());
+
+    let error = failed_read(io::Error::new(io::ErrorKind::InvalidData, "bad record")).unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(error.to_string(), "bad record");
 }

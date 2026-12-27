@@ -1,8 +1,11 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-use super::RustlsConnection;
-use crate::stream::{ReadableStream, WritableStream};
+use super::{Connection, plaintext_error};
+use crate::{
+    stream::{ReadableStream, WritableStream},
+    tls::TlsDuplex,
+};
 use base_scheduler::{
     Cancellation, OperationError, OperationResult, SocketClose, SocketStreamReader,
     SocketStreamReading, SocketStreamWriter, SocketStreamWriting,
@@ -13,6 +16,7 @@ use std::{
     convert::Infallible,
     future::{Future, poll_fn},
     io::{self, BufRead, Read, Write},
+    mem::ManuallyDrop,
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     task::{Context, Poll, Wake, Waker},
@@ -20,8 +24,55 @@ use std::{
 
 const CAPACITY: usize = 16 * 1024;
 
+impl<S> TlsDuplex<S> for Connection<S::Socket>
+where
+    S: SocketStreamReading + SocketStreamWriting + SocketClose + ?Sized,
+    S::Socket: 'static,
+{
+    type Reader<'scope>
+        = EncryptedSocketStreamReader<'scope>
+    where
+        S: 'scope;
+    type Writer<'scope>
+        = EncryptedSocketStreamWriter<'scope>
+    where
+        S: 'scope;
+
+    // Return the inherent method's future itself, adding no state machine.
+    fn with_duplex<'scope, F, Fut, T, E>(
+        self,
+        scheduler: &'scope S,
+        cancellation: &Cancellation,
+        application: F,
+    ) -> impl Future<Output = Result<T, E>> + Send
+    where
+        S: 'scope,
+        F: FnOnce(Self::Reader<'scope>, Self::Writer<'scope>) -> Fut + Send,
+        Fut: Future<Output = Result<T, E>> + Send,
+        T: Send,
+        E: From<OperationError> + From<io::Error> + Send,
+    {
+        Connection::with_duplex(self, scheduler, cancellation, application)
+    }
+}
+
 #[cfg(test)]
 mod tests;
+
+/// `None` when a failed plaintext read would block, otherwise its error.
+///
+/// `kind` decodes an OS error through a call that could unwind, so if the error were dropped normally, an unwinding path would have to drop it; whenever other code in the crate keeps that drop out of line, the error is then stored to memory on every read. Only an OS error makes the call, and only a custom error owns anything: [`io::Error::get_ref`] is `Some` exactly for errors built from another error, the only representation that allocates. So the error is held in `ManuallyDrop` and only a custom one is dropped; if std ever added another owning representation, this would leak it, not misbehave.
+#[inline(always)]
+fn failed_read(error: io::Error) -> Option<io::Error> {
+    let error = ManuallyDrop::new(error);
+    if error.kind() != io::ErrorKind::WouldBlock {
+        return Some(ManuallyDrop::into_inner(error));
+    }
+    if error.get_ref().is_some() {
+        drop(ManuallyDrop::into_inner(error));
+    }
+    None
+}
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
@@ -285,10 +336,10 @@ impl Shared {
                 state.plaintext = state.plaintext.saturating_sub(count);
                 Some(Ok(count))
             }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                state.failure.as_ref().map(|failure| Err(failure.error()))
-            }
-            Err(error) => Some(Err(error.into())),
+            Err(error) => match failed_read(error) {
+                None => state.failure.as_ref().map(|failure| Err(failure.error())),
+                Some(error) => Some(Err(plaintext_error(error).into())),
+            },
         }
     }
 }
@@ -360,7 +411,7 @@ impl WritableStream for EncryptedSocketStreamWriter<'_> {
         self.write_vectored(&[io::IoSlice::new(buffer)], cancellation)
             .await
     }
-    /// Rustls encrypts the slices' bytes into records as one write would,
+    /// The slices' bytes are encrypted into records as one write would be,
     /// copying them, and collecting the slices, as it does.
     async fn write_vectored(
         &mut self,
@@ -431,7 +482,7 @@ impl WritableStream for EncryptedSocketStreamWriter<'_> {
     /// closed, the half-close continues in the background while the
     /// application runs, and a later call reports its outcome. A failed
     /// half-close is reported only to `finish`, not by
-    /// [`with_duplex`](RustlsConnection::with_duplex), and input keeps working.
+    /// [`with_duplex`](Connection::with_duplex), and input keeps working.
     ///
     /// This is the only wait for this `close_notify`: teardown does not wait
     /// for it again. If the application returns with the half-close unfinished,
@@ -474,7 +525,7 @@ impl WritableStream for EncryptedSocketStreamWriter<'_> {
     }
 }
 
-impl<C: Send + 'static> RustlsConnection<C> {
+impl<C: Send + 'static> Connection<C> {
     /// Run an application with independent plaintext directions. Reads and
     /// writes drive retained I/O futures directly; this future supervises
     /// control output and joins persistent scheduler lanes. No task is spawned.

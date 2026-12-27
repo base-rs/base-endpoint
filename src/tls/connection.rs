@@ -1,27 +1,75 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-use super::tls_error;
-use crate::tls::{TlsSession, TlsStream};
-use ::rustls::{Connection, pki_types::CertificateDer};
+use crate::tls::{TlsSession, TlsStream, TlsTransport};
 use base_scheduler::{
     Cancellation, OperationError, OperationResult, SocketClose, SocketStreamReader,
     SocketStreamReading, SocketStreamWriter, SocketStreamWriting,
 };
-use std::io::{self, BufRead, Read, Write};
+use std::{
+    fmt,
+    io::{self, BufRead, Read, Write},
+};
 
 const BUFFER_SIZE: usize = 16 * 1024;
+
+pub(super) fn tls_error(error: ::rustls::Error) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error)
+}
+
+/// A failed plaintext read's error, with the implementation's message for a missing close notification, which names rustls and links to its manual, replaced by a neutral one.
+#[cold]
+#[inline(never)]
+pub(super) fn plaintext_error(error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::UnexpectedEof {
+        io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "peer closed the connection without sending a TLS close notification",
+        )
+    } else {
+        error
+    }
+}
+
+// Complete a handshake on `socket`, closing it when `state` could not be created or the handshake fails.
+pub(super) async fn establish<S>(
+    scheduler: &S,
+    socket: S::Socket,
+    state: OperationResult<::rustls::Connection>,
+    cancellation: &Cancellation,
+) -> OperationResult<Connection<S::Socket>>
+where
+    S: SocketStreamReading + SocketStreamWriting + SocketClose + ?Sized,
+    S::Socket: 'static,
+{
+    let state = match state {
+        Ok(state) => state,
+        Err(error) => {
+            let _ = scheduler.socket_close(socket).await;
+            return Err(error);
+        }
+    };
+    let mut connection = Connection::new(socket, state);
+    match connection.handshake(scheduler, cancellation).await {
+        Ok(()) => Ok(connection),
+        Err(error) => {
+            let _ = connection.abort(scheduler).await;
+            Err(error)
+        }
+    }
+}
 
 mod duplex;
 pub use duplex::{EncryptedSocketStreamReader, EncryptedSocketStreamWriter};
 
-/// An established rustls connection owning its scheduler socket and TLS buffers. Sequential operations take the compatible scheduler explicitly; `with_duplex` additionally supervises concurrent plaintext directions. Await operations after cooperative cancellation before closing; dropping an operation provides no asynchronous retirement guarantee.
+/// An established TLS connection owning its scheduler socket and TLS buffers. Sequential operations take the compatible scheduler explicitly; `with_duplex` additionally supervises concurrent plaintext directions. Await operations after cooperative cancellation before closing; dropping an operation provides no asynchronous retirement guarantee.
 ///
 /// `write` reports the plaintext bytes accepted into TLS buffering. Follow it with `flush` to send the final buffered data. Cancellation while flushing preserves the exact unsent ciphertext for a later flush; never replay already accepted plaintext. A TLS protocol error is fatal, and a transport error may also make continued use impossible.
-#[derive(Debug)]
-pub struct RustlsConnection<C> {
+///
+/// TLS protocol errors are `InvalidData` I/O errors, and a missing close notification is `UnexpectedEof`. The type of an error's source is unspecified.
+pub struct Connection<C> {
     socket: C,
-    state: Connection,
+    state: ::rustls::Connection,
     incoming: Vec<u8>,
     incoming_start: usize,
     incoming_end: usize,
@@ -30,8 +78,8 @@ pub struct RustlsConnection<C> {
     write_closed: bool,
 }
 
-impl<C> RustlsConnection<C> {
-    pub(super) fn new(socket: C, mut state: Connection) -> Self {
+impl<C> Connection<C> {
+    fn new(socket: C, mut state: ::rustls::Connection) -> Self {
         state.set_buffer_limit(Some(BUFFER_SIZE));
         Self {
             socket,
@@ -45,17 +93,19 @@ impl<C> RustlsConnection<C> {
         }
     }
 
-    /// Borrow the underlying socket to inspect its addresses. Application data must pass through the TLS connection.
-    pub fn socket(&self) -> &C {
+    /// Borrow the underlying transport, for example to inspect its addresses. Application data must pass through the TLS connection. [`TlsTransport`] provides the same for generic code.
+    pub fn transport(&self) -> &C {
         &self.socket
     }
 
-    /// The authenticated peer's certificate chain, if supplied. Server connections only have a peer chain when client authentication completed.
-    pub fn peer_certificates(&self) -> Option<&[CertificateDer<'static>]> {
-        self.state.peer_certificates()
+    /// The rustls connection state, for what only rustls reports, such as the negotiated protocol version or cipher suite. With the `rustls` feature, the source of a TLS protocol error is a `rustls::Error`.
+    #[cfg(feature = "rustls")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "rustls")))]
+    pub fn rustls(&self) -> &::rustls::Connection {
+        &self.state
     }
 
-    pub(super) async fn handshake<S>(
+    async fn handshake<S>(
         &mut self,
         scheduler: &S,
         cancellation: &Cancellation,
@@ -130,7 +180,7 @@ impl<C> RustlsConnection<C> {
                         self.receive(&mut reader, cancellation).await?;
                     }
                     Ok(_) => return Ok(()),
-                    Err(error) => return Err(error.into()),
+                    Err(error) => return Err(plaintext_error(error).into()),
                 }
             }
         }
@@ -142,6 +192,7 @@ impl<C> RustlsConnection<C> {
         result?;
         read_closed?;
         write_closed?;
+        // `fill_buf` succeeded above, so plaintext or a close notification is waiting and this read cannot report truncation.
         self.state.reader().read(buffer).map_err(Into::into)
     }
 
@@ -294,13 +345,52 @@ impl<C> RustlsConnection<C> {
     }
 }
 
-impl<C: Send> TlsSession for RustlsConnection<C> {
-    fn negotiated_protocol(&self) -> Option<&[u8]> {
-        self.state.alpn_protocol()
+impl<C> TlsTransport for Connection<C> {
+    type Transport = C;
+
+    fn transport(&self) -> &C {
+        Connection::transport(self)
     }
 }
 
-impl<S> TlsStream<S> for RustlsConnection<S::Socket>
+impl<C: Send> TlsSession for Connection<C> {
+    fn negotiated_protocol(&self) -> Option<&[u8]> {
+        self.state.alpn_protocol()
+    }
+
+    fn peer_certificates(&self) -> impl ExactSizeIterator<Item = &[u8]> + Send {
+        self.state
+            .peer_certificates()
+            .unwrap_or_default()
+            .iter()
+            .map(|certificate| certificate.as_ref())
+    }
+}
+
+/// An ALPN identifier, shown as an escaped byte string.
+pub(super) struct Protocol<'a>(pub(super) &'a [u8]);
+
+impl fmt::Debug for Protocol<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "\"{}\"", self.0.escape_ascii())
+    }
+}
+
+impl<C: fmt::Debug> fmt::Debug for Connection<C> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Connection")
+            .field("transport", &self.socket)
+            .field(
+                "negotiated_protocol",
+                &self.state.alpn_protocol().map(Protocol),
+            )
+            .field("output_shut_down", &self.write_closed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<S> TlsStream<S> for Connection<S::Socket>
 where
     S: SocketStreamReading + SocketStreamWriting + SocketClose + ?Sized,
     S::Socket: 'static,

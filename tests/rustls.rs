@@ -6,8 +6,9 @@
 use base_endpoint::{
     AddressEndpoint, BindEndpoint, BindOptions, ConnectEndpoint,
     tls::{
-        TlsAcceptor, TlsClientEndpoint, TlsConnector, TlsServerEndpoint, TlsSession, TlsStream,
-        rustls::{RustlsAcceptor, RustlsConnector},
+        Acceptor, Certificate, Configuration, Connector, Identity, KeyFormat, PrivateKey,
+        TlsAccept, TlsClientEndpoint, TlsConnect, TlsDuplex, TlsServerEndpoint, TlsSession,
+        TlsStream, Verification,
     },
 };
 use base_scheduler::{
@@ -23,11 +24,17 @@ use rustls::{
     pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName},
 };
 use std::{
+    future::Future,
     io::{Read, Write},
-    net::{TcpListener, TcpStream},
+    net::{SocketAddr, TcpListener, TcpStream},
     sync::Arc,
     time::Duration,
 };
+
+// Configurations name their crypto provider: the workspace build also enables rustls's ring feature, through the task tooling, and with two provider features rustls cannot choose a default.
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
 
 fn identity() -> (CertificateDer<'static>, PrivatePkcs8KeyDer<'static>) {
     let identity =
@@ -47,16 +54,27 @@ fn configs(tls12: bool) -> (Arc<ClientConfig>, Arc<ServerConfig>) {
     } else {
         &[&rustls::version::TLS13][..]
     };
-    let mut client = ClientConfig::builder_with_protocol_versions(versions)
+    let mut client = ClientConfig::builder_with_provider(provider())
+        .with_protocol_versions(versions)
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
-    let mut server = ServerConfig::builder_with_protocol_versions(versions)
+    let mut server = ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(versions)
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![cert], key.into())
         .unwrap();
     client.alpn_protocols = vec![b"test/1".to_vec()];
     server.alpn_protocols = client.alpn_protocols.clone();
     (Arc::new(client), Arc::new(server))
+}
+
+/// An error that reads the same whichever provider reported it.
+fn assert_names_no_implementation(error: &OperationError) {
+    for text in [error.to_string(), format!("{error:?}")] {
+        assert!(!text.contains("rustls"), "{text}");
+    }
 }
 
 fn native() -> NativeScheduler {
@@ -120,7 +138,7 @@ where
                 let (client_config, server_config) = configs(tls12);
                 let server = TlsServerEndpoint::new(
                     AddressEndpoint::new("127.0.0.1:0".parse().unwrap()),
-                    RustlsAcceptor::new(server_config),
+                    Acceptor::from_rustls(server_config),
                 );
                 let mut listeners = server
                     .bind(scheduler, BindOptions::default(), &Cancellation::never())
@@ -130,7 +148,7 @@ where
                 let address = scheduler.socket_local_address(listener.listener()).unwrap();
                 let client = TlsClientEndpoint::new(
                     AddressEndpoint::new(address),
-                    RustlsConnector::new(client_config),
+                    Connector::from_rustls(client_config),
                     if tls12 { "127.0.0.1" } else { "localhost" },
                 );
                 let payload = (0..100_003)
@@ -142,7 +160,7 @@ where
                         .await
                         .unwrap();
                     assert_eq!(connection.negotiated_protocol(), Some(b"test/1".as_slice()));
-                    assert!(connection.peer_certificates().is_none());
+                    assert_eq!(connection.peer_certificates().len(), 0);
                     assert_eq!(read_to_end(&mut connection, scheduler).await, payload);
                     write_all(&mut connection, scheduler, &payload).await;
                     connection
@@ -157,10 +175,10 @@ where
                         .await
                         .unwrap();
                     assert_eq!(connection.negotiated_protocol(), Some(b"test/1".as_slice()));
-                    assert_eq!(connection.peer_certificates().unwrap().len(), 1);
+                    assert_eq!(connection.peer_certificates().len(), 1);
                     assert_eq!(
                         scheduler
-                            .socket_local_address(connection.socket())
+                            .socket_local_address(connection.transport())
                             .unwrap()
                             .ip(),
                         address.ip()
@@ -200,6 +218,153 @@ where
         })
         .await
         .unwrap();
+}
+
+// A server written as base-http writes one: generic over the connection, naming no provider, and fixing the transport type in the same bound.
+async fn serve_echo<S, C>(
+    scheduler: &S,
+    connection: C,
+) -> Result<(SocketAddr, usize), OperationError>
+where
+    S: SocketLocalAddress + Sync + ?Sized,
+    C: TlsDuplex<S, Transport = S::Socket>,
+{
+    assert_eq!(connection.negotiated_protocol(), Some(b"test/1".as_slice()));
+    let local = scheduler.socket_local_address(connection.transport())?;
+    let cancellation = Cancellation::never();
+    let echoed = echo(scheduler, &cancellation, connection).await?;
+    Ok((local, echoed))
+}
+
+// Returns `with_duplex`'s future from a plain function, as `with_duplex`'s documentation advises before Rust 1.92, so that `serve_echo` is `Send` on the minimum supported Rust version too.
+fn echo<'a, S, C>(
+    scheduler: &'a S,
+    cancellation: &'a Cancellation,
+    connection: C,
+) -> impl Future<Output = Result<usize, OperationError>> + Send + 'a
+where
+    S: Sync + ?Sized,
+    C: TlsDuplex<S> + 'a,
+{
+    use base_endpoint::stream::{ReadableStream, WritableStream};
+    connection.with_duplex(
+        scheduler,
+        cancellation,
+        |mut reader, mut writer| async move {
+            let never = Cancellation::never();
+            let mut buffer = [0; 4096];
+            let mut echoed = 0;
+            loop {
+                let count = reader.read_into(&mut buffer, &never).await?;
+                if count == 0 {
+                    break;
+                }
+                let mut data = &buffer[..count];
+                while !data.is_empty() {
+                    data = &data[writer.write(data, &never).await?..];
+                }
+                echoed += count;
+            }
+            writer.finish(&never).await?;
+            Ok::<usize, OperationError>(echoed)
+        },
+    )
+}
+
+// Generic code that spawns the server needs its future to be `Send` from the trait's signature alone.
+fn spawnable<'a, S, C>(
+    scheduler: &'a S,
+    connection: C,
+) -> impl Future<Output = Result<(SocketAddr, usize), OperationError>> + Send + 'a
+where
+    S: SocketLocalAddress + Sync + ?Sized,
+    C: TlsDuplex<S, Transport = S::Socket> + 'a,
+{
+    serve_echo(scheduler, connection)
+}
+
+async fn generic_duplex_echo<S>(scheduler: &S)
+where
+    S: SocketOpen
+        + SocketBind
+        + SocketListen
+        + SocketAccept
+        + SocketClose
+        + SocketLocalAddress
+        + SocketStreamReading
+        + SocketStreamWriting
+        + Clock,
+    S::Socket: 'static,
+{
+    scheduler
+        .timeout(Duration::from_secs(15), async {
+            for tls12 in [false, true] {
+                let (client_config, server_config) = configs(tls12);
+                let server = TlsServerEndpoint::new(
+                    AddressEndpoint::new("127.0.0.1:0".parse().unwrap()),
+                    Acceptor::from_rustls(server_config),
+                );
+                let listener = server
+                    .bind(scheduler, BindOptions::default(), &Cancellation::never())
+                    .await
+                    .unwrap()
+                    .remove(0);
+                let address = scheduler.socket_local_address(listener.listener()).unwrap();
+                let size = 256 * 1024 + 7;
+                let peer = std::thread::spawn(move || {
+                    let socket = TcpStream::connect(address).unwrap();
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(10)))
+                        .unwrap();
+                    let mut stream = rustls::StreamOwned::new(
+                        rustls::ClientConnection::new(
+                            client_config,
+                            ServerName::try_from("localhost").unwrap(),
+                        )
+                        .unwrap(),
+                        socket,
+                    );
+                    let payload = (0..size)
+                        .map(|index| (index % 253) as u8)
+                        .collect::<Vec<_>>();
+                    stream.write_all(&payload).unwrap();
+                    stream.conn.send_close_notify();
+                    stream.flush().unwrap();
+                    let mut echoed = Vec::new();
+                    stream.read_to_end(&mut echoed).unwrap();
+                    assert_eq!(echoed, payload);
+                });
+                let (connection, _) = listener
+                    .accept(scheduler, &Cancellation::never())
+                    .await
+                    .unwrap();
+                let (local, echoed) = spawnable(scheduler, connection).await.unwrap();
+                assert_eq!(local, address);
+                assert_eq!(echoed, size);
+                listener.close(scheduler).await.unwrap();
+                peer.join().unwrap();
+            }
+        })
+        .await
+        .unwrap();
+}
+
+#[test]
+fn generic_duplex_consumers_serve_through_the_provider_neutral_trait() {
+    let scheduler = native();
+    block_on(async {
+        generic_duplex_echo(&scheduler).await;
+        scheduler.shutdown().await;
+    });
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let scheduler = TokioScheduler::new(runtime.handle().clone());
+    runtime.block_on(async {
+        generic_duplex_echo(&scheduler).await;
+        scheduler.shutdown().await;
+    });
 }
 
 #[test]
@@ -255,7 +420,7 @@ fn client_interoperates_with_blocking_rustls_and_reports_truncated_tls() {
             });
             let client = TlsClientEndpoint::new(
                 AddressEndpoint::new(address),
-                RustlsConnector::new(client_config),
+                Connector::from_rustls(client_config),
                 "localhost",
             );
             let mut connection = client
@@ -278,6 +443,7 @@ fn client_interoperates_with_blocking_rustls_and_reports_truncated_tls() {
                     Err(error) => {
                         assert!(!graceful);
                         assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+                        assert_names_no_implementation(&error);
                         break;
                     }
                 }
@@ -297,7 +463,7 @@ fn server_interoperates_with_blocking_rustls_client() {
         let (client_config, server_config) = configs(false);
         let server = TlsServerEndpoint::new(
             AddressEndpoint::new("127.0.0.1:0".parse().unwrap()),
-            RustlsAcceptor::new(server_config),
+            Acceptor::from_rustls(server_config),
         );
         let listener = server
             .bind(&scheduler, BindOptions::default(), &Cancellation::never())
@@ -365,7 +531,7 @@ fn invalid_names_untrusted_certificates_and_alpn_mismatch_fail_without_plaintext
             }
             let server = TlsServerEndpoint::new(
                 AddressEndpoint::new("127.0.0.1:0".parse().unwrap()),
-                RustlsAcceptor::new(server_config),
+                Acceptor::from_rustls(server_config),
             );
             let listener = server
                 .bind(&scheduler, BindOptions::default(), &Cancellation::never())
@@ -380,7 +546,7 @@ fn invalid_names_untrusted_certificates_and_alpn_mismatch_fail_without_plaintext
             };
             let client = TlsClientEndpoint::new(
                 AddressEndpoint::new(address),
-                RustlsConnector::new(client_config),
+                Connector::from_rustls(client_config),
                 name,
             );
             let (client_result, server_result) = zip(
@@ -391,6 +557,7 @@ fn invalid_names_untrusted_certificates_and_alpn_mismatch_fail_without_plaintext
             let error = client_result.expect_err("authentication should fail");
             if failure == "invalid-name" {
                 assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+                assert_names_no_implementation(&error);
             } else {
                 assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
                 let OperationError::Io(error) = error else {
@@ -403,6 +570,220 @@ fn invalid_names_untrusted_certificates_and_alpn_mismatch_fail_without_plaintext
         }
         scheduler.shutdown().await;
     });
+}
+
+#[test]
+fn disabled_verification_still_checks_tls12_and_tls13_handshake_signatures() {
+    let scheduler = native();
+    block_on(async {
+        for tls12 in [false, true] {
+            let (_, server_config) = configs(tls12);
+            let server = TlsServerEndpoint::new(
+                AddressEndpoint::new("127.0.0.1:0".parse().unwrap()),
+                Acceptor::from_rustls(server_config),
+            );
+            let listener = server
+                .bind(&scheduler, BindOptions::default(), &Cancellation::never())
+                .await
+                .unwrap()
+                .remove(0);
+            let address = scheduler.socket_local_address(listener.listener()).unwrap();
+            let mut client_config = rustls::ClientConfig::clone(
+                &base_endpoint::tls::rustls::client_config(
+                    &Configuration::new().with_verification(Verification::None),
+                    provider(),
+                )
+                .unwrap(),
+            );
+            client_config.alpn_protocols = vec![b"test/1".to_vec()];
+            // An untrusted certificate for another name is accepted.
+            let client = TlsClientEndpoint::new(
+                AddressEndpoint::new(address),
+                Connector::from_rustls(Arc::new(client_config)),
+                "unrelated.test",
+            );
+            let (client, accepted) = zip(
+                client.connect(&scheduler, &Cancellation::never()),
+                listener.accept(&scheduler, &Cancellation::never()),
+            )
+            .await;
+            let mut client = client.unwrap();
+            let (mut accepted, _) = accepted.unwrap();
+            assert_eq!(
+                client.rustls().protocol_version(),
+                Some(if tls12 {
+                    rustls::ProtocolVersion::TLSv1_2
+                } else {
+                    rustls::ProtocolVersion::TLSv1_3
+                })
+            );
+            write_all(&mut accepted, &scheduler, b"signed").await;
+            accepted
+                .close(&scheduler, &Cancellation::never())
+                .await
+                .unwrap();
+            assert_eq!(read_to_end(&mut client, &scheduler).await, b"signed");
+            client
+                .close(&scheduler, &Cancellation::never())
+                .await
+                .unwrap();
+            listener.close(&scheduler).await.unwrap();
+        }
+        scheduler.shutdown().await;
+    });
+}
+
+/// Presents a certificate with another identity's key, so its handshake signatures do not verify against the certificate.
+#[derive(Debug)]
+struct MismatchedKey(Arc<rustls::sign::CertifiedKey>);
+
+impl rustls::server::ResolvesServerCert for MismatchedKey {
+    fn resolve(
+        &self,
+        _hello: rustls::server::ClientHello<'_>,
+    ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        Some(self.0.clone())
+    }
+}
+
+#[test]
+fn disabled_verification_rejects_tls12_and_tls13_handshake_signatures_that_do_not_verify() {
+    let scheduler = native();
+    block_on(async {
+        for tls12 in [false, true] {
+            let (cert, _) = identity();
+            let (_, other_key) = identity();
+            let signing_key = provider()
+                .key_provider
+                .load_private_key(other_key.into())
+                .unwrap();
+            let versions = if tls12 {
+                &[&rustls::version::TLS12][..]
+            } else {
+                &[&rustls::version::TLS13][..]
+            };
+            let server_config = ServerConfig::builder_with_provider(provider())
+                .with_protocol_versions(versions)
+                .unwrap()
+                .with_no_client_auth()
+                .with_cert_resolver(Arc::new(MismatchedKey(Arc::new(
+                    rustls::sign::CertifiedKey::new(vec![cert], signing_key),
+                ))));
+            let server = TlsServerEndpoint::new(
+                AddressEndpoint::new("127.0.0.1:0".parse().unwrap()),
+                Acceptor::from_rustls(Arc::new(server_config)),
+            );
+            let listener = server
+                .bind(&scheduler, BindOptions::default(), &Cancellation::never())
+                .await
+                .unwrap()
+                .remove(0);
+            let address = scheduler.socket_local_address(listener.listener()).unwrap();
+            let client = TlsClientEndpoint::new(
+                AddressEndpoint::new(address),
+                Connector::new(&Configuration::new().with_verification(Verification::None))
+                    .unwrap(),
+                "localhost",
+            );
+            let (client_result, server_result) = zip(
+                client.connect(&scheduler, &Cancellation::never()),
+                listener.accept(&scheduler, &Cancellation::never()),
+            )
+            .await;
+            let OperationError::Io(error) =
+                client_result.expect_err("a signature that does not verify fails the handshake")
+            else {
+                panic!("expected an I/O-wrapped TLS error")
+            };
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+            assert!(
+                matches!(
+                    error.get_ref().unwrap().downcast_ref::<rustls::Error>(),
+                    Some(rustls::Error::InvalidCertificate(
+                        rustls::CertificateError::BadSignature
+                    ))
+                ),
+                "{error:?}"
+            );
+            assert!(server_result.is_err());
+            listener.close(&scheduler).await.unwrap();
+        }
+        scheduler.shutdown().await;
+    });
+}
+
+#[test]
+fn providers_built_from_a_configuration_default_to_aws_lc_rs_and_its_post_quantum_key_exchange() {
+    let scheduler = native();
+    block_on(async {
+        let (cert, key) = identity();
+        let certificate = Certificate::from_der(cert.as_ref().to_vec());
+        let identity = Identity::new(
+            vec![certificate.clone()],
+            PrivateKey::from_der(KeyFormat::Pkcs8, key.secret_pkcs8_der().to_vec()),
+        )
+        .unwrap();
+        let server = TlsServerEndpoint::new(
+            AddressEndpoint::new("127.0.0.1:0".parse().unwrap()),
+            Acceptor::new(&Configuration::new().with_identity(identity)).unwrap(),
+        );
+        let listener = server
+            .bind(&scheduler, BindOptions::default(), &Cancellation::never())
+            .await
+            .unwrap()
+            .remove(0);
+        let address = scheduler.socket_local_address(listener.listener()).unwrap();
+        let client =
+            TlsClientEndpoint::new(
+                AddressEndpoint::new(address),
+                Connector::new(&Configuration::new().with_trust_store(
+                    base_endpoint::tls::TrustStore::new(vec![certificate]).unwrap(),
+                ))
+                .unwrap(),
+                "localhost",
+            );
+        let (client, accepted) = zip(
+            client.connect(&scheduler, &Cancellation::never()),
+            listener.accept(&scheduler, &Cancellation::never()),
+        )
+        .await;
+        let client = client.unwrap();
+        let (accepted, _) = accepted.unwrap();
+        for state in [client.rustls(), accepted.rustls()] {
+            assert_eq!(
+                state.negotiated_key_exchange_group().unwrap().name(),
+                rustls::NamedGroup::X25519MLKEM768
+            );
+        }
+        client.abort(&scheduler).await.unwrap();
+        accepted.abort(&scheduler).await.unwrap();
+        listener.close(&scheduler).await.unwrap();
+        scheduler.shutdown().await;
+    });
+}
+
+#[test]
+fn configurations_compile_only_for_providers_that_support_a_safe_protocol_version() {
+    let (cert, key) = identity();
+    let identity = Identity::new(
+        vec![Certificate::from_der(cert.to_vec())],
+        PrivateKey::from_der(KeyFormat::Pkcs8, key.secret_pkcs8_der().to_vec()),
+    )
+    .unwrap();
+    let provider = Arc::new(rustls::crypto::CryptoProvider {
+        cipher_suites: Vec::new(),
+        ..rustls::crypto::aws_lc_rs::default_provider()
+    });
+    let configuration = Configuration::new()
+        .with_identity(identity)
+        .with_verification(Verification::None);
+    for error in [
+        base_endpoint::tls::rustls::client_config(&configuration, provider.clone()).unwrap_err(),
+        base_endpoint::tls::rustls::server_config(&configuration, provider).unwrap_err(),
+    ] {
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(error.get_ref().unwrap().is::<rustls::Error>());
+    }
 }
 
 #[test]
@@ -426,7 +807,7 @@ fn cancellation_during_client_handshake_closes_the_plain_transport() {
         });
         let client = TlsClientEndpoint::new(
             AddressEndpoint::new(address),
-            RustlsConnector::new(client_config),
+            Connector::from_rustls(client_config),
             "localhost",
         );
         assert!(matches!(
@@ -462,11 +843,11 @@ fn precancelled_providers_close_consumed_transports() {
             let cancellation = Cancellation::new();
             cancellation.cancel();
             let result = if client {
-                RustlsConnector::new(client_config)
+                Connector::from_rustls(client_config)
                     .connect(&scheduler, socket, "localhost", &cancellation)
                     .await
             } else {
-                RustlsAcceptor::new(server_config)
+                Acceptor::from_rustls(server_config)
                     .accept(&scheduler, socket, &cancellation)
                     .await
             };
@@ -495,7 +876,7 @@ fn cancelled_stream_operations_and_close_preserve_cancellation_and_close_the_tra
         let (client_config, server_config) = configs(false);
         let server = TlsServerEndpoint::new(
             AddressEndpoint::new("127.0.0.1:0".parse().unwrap()),
-            RustlsAcceptor::new(server_config),
+            Acceptor::from_rustls(server_config),
         );
         let listener = server
             .bind(&scheduler, BindOptions::default(), &Cancellation::never())
@@ -505,7 +886,7 @@ fn cancelled_stream_operations_and_close_preserve_cancellation_and_close_the_tra
         let address = scheduler.socket_local_address(listener.listener()).unwrap();
         let client = TlsClientEndpoint::new(
             AddressEndpoint::new(address),
-            RustlsConnector::new(client_config),
+            Connector::from_rustls(client_config),
             "localhost",
         );
         let server_work = async {
@@ -574,7 +955,7 @@ fn server_handshake_reports_eof_and_handles_cancellation_while_waiting_for_clien
             let (client_config, server_config) = configs(false);
             let server = TlsServerEndpoint::new(
                 AddressEndpoint::new("127.0.0.1:0".parse().unwrap()),
-                RustlsAcceptor::new(server_config),
+                Acceptor::from_rustls(server_config),
             );
             let listener = server
                 .bind(&scheduler, BindOptions::default(), &Cancellation::never())
@@ -632,22 +1013,29 @@ fn supplied_rustls_configuration_supports_mutual_tls_and_no_alpn() {
         let (client_cert, client_key) = identity();
         let mut client_roots = RootCertStore::empty();
         client_roots.add(server_cert.clone()).unwrap();
-        let client_config = ClientConfig::builder()
+        let client_config = ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_root_certificates(client_roots)
             .with_client_auth_cert(vec![client_cert.clone()], client_key.into())
             .unwrap();
         let mut server_roots = RootCertStore::empty();
         server_roots.add(client_cert).unwrap();
-        let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(server_roots))
-            .build()
-            .unwrap();
-        let server_config = ServerConfig::builder()
+        let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+            Arc::new(server_roots),
+            provider(),
+        )
+        .build()
+        .unwrap();
+        let server_config = ServerConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_client_cert_verifier(verifier)
             .with_single_cert(vec![server_cert], server_key.into())
             .unwrap();
         let server = TlsServerEndpoint::new(
             AddressEndpoint::new("127.0.0.1:0".parse().unwrap()),
-            RustlsAcceptor::new(Arc::new(server_config)),
+            Acceptor::from_rustls(Arc::new(server_config)),
         );
         let listener = server
             .bind(&scheduler, BindOptions::default(), &Cancellation::never())
@@ -657,7 +1045,7 @@ fn supplied_rustls_configuration_supports_mutual_tls_and_no_alpn() {
         let address = scheduler.socket_local_address(listener.listener()).unwrap();
         let client = TlsClientEndpoint::new(
             AddressEndpoint::new(address),
-            RustlsConnector::new(Arc::new(client_config)),
+            Connector::from_rustls(Arc::new(client_config)),
             "localhost",
         );
         let server_work = async {
@@ -665,7 +1053,7 @@ fn supplied_rustls_configuration_supports_mutual_tls_and_no_alpn() {
                 .accept(&scheduler, &Cancellation::never())
                 .await
                 .unwrap();
-            assert_eq!(connection.peer_certificates().unwrap().len(), 1);
+            assert_eq!(connection.peer_certificates().len(), 1);
             assert_eq!(connection.negotiated_protocol(), None);
             write_all(&mut connection, &scheduler, b"mTLS").await;
             TlsStream::close(connection, &scheduler, &Cancellation::never())
@@ -727,7 +1115,7 @@ fn duplex_stream_interoperates_with_blocking_peer_under_backpressure() {
                 .timeout(Duration::from_secs(15), async {
                     let endpoint = TlsClientEndpoint::new(
                         AddressEndpoint::new(address),
-                        RustlsConnector::new(client_config),
+                        Connector::from_rustls(client_config),
                         "localhost",
                     );
                     let connection = endpoint
@@ -825,7 +1213,7 @@ fn duplex_io_runs_without_polling_its_supervisor() {
                     let cancel = Cancellation::never();
                     let connection = TlsClientEndpoint::new(
                         AddressEndpoint::new(address),
-                        RustlsConnector::new(client_config),
+                        Connector::from_rustls(client_config),
                         "localhost",
                     )
                     .connect(&scheduler, &cancel)
@@ -904,7 +1292,7 @@ fn duplex_lifetime_cancellation_wakes_a_read_with_an_independent_signal() {
             .timeout(Duration::from_secs(15), async {
                 let endpoint = TlsClientEndpoint::new(
                     AddressEndpoint::new(address),
-                    RustlsConnector::new(client_config),
+                    Connector::from_rustls(client_config),
                     "localhost",
                 );
                 let connection = endpoint
@@ -955,7 +1343,7 @@ fn duplex_input_reports_tls_truncation_after_consuming_authenticated_plaintext()
     });
     block_on(async {
         scheduler.timeout(Duration::from_secs(15), async {
-            let endpoint = TlsClientEndpoint::new(AddressEndpoint::new(address), RustlsConnector::new(client_config), "localhost");
+            let endpoint = TlsClientEndpoint::new(AddressEndpoint::new(address), Connector::from_rustls(client_config), "localhost");
             let connection = endpoint.connect(&scheduler, &Cancellation::never()).await.unwrap();
             connection.with_duplex(&scheduler, &Cancellation::never(), |mut reader, _writer| async move {
                 let mut data = [0; 3];
@@ -963,7 +1351,8 @@ fn duplex_input_reports_tls_truncation_after_consuming_authenticated_plaintext()
                 while offset != data.len() { offset += reader.read_into(&mut data[offset..], &Cancellation::never()).await?; }
                 assert_eq!(&data, b"abc");
                 let error = reader.read_into(&mut [0], &Cancellation::never()).await.unwrap_err();
-                assert!(matches!(error, OperationError::Io(error) if error.kind() == std::io::ErrorKind::UnexpectedEof));
+                assert!(matches!(&error, OperationError::Io(error) if error.kind() == std::io::ErrorKind::UnexpectedEof));
+                assert_names_no_implementation(&error);
                 Err::<(), OperationError>(std::io::Error::other("expected truncation").into())
             }).await.unwrap_err();
         }).await.unwrap();
@@ -1023,7 +1412,7 @@ fn duplex_immediate_reads_reach_the_transport_without_waiting() {
             .timeout(Duration::from_secs(15), async {
                 let endpoint = TlsClientEndpoint::new(
                     AddressEndpoint::new(address),
-                    RustlsConnector::new(client_config),
+                    Connector::from_rustls(client_config),
                     "localhost",
                 );
                 let connection = endpoint
@@ -1117,7 +1506,7 @@ fn finish_round_trip(tls12: bool, size: usize) {
             .timeout(Duration::from_secs(15), async {
                 let endpoint = TlsClientEndpoint::new(
                     AddressEndpoint::new(address),
-                    RustlsConnector::new(client_config),
+                    Connector::from_rustls(client_config),
                     "localhost",
                 );
                 let connection = endpoint
@@ -1211,7 +1600,7 @@ fn duplex_finish_after_the_peer_has_closed_delivers_the_reply() {
                 .timeout(Duration::from_secs(15), async {
                     let endpoint = TlsClientEndpoint::new(
                         AddressEndpoint::new(address),
-                        RustlsConnector::new(client_config),
+                        Connector::from_rustls(client_config),
                         "localhost",
                     );
                     let connection = endpoint

@@ -12,7 +12,11 @@ include = ["src/**", "tests/**", "design/**", "Cargo.toml", "readme.md", "licens
 
 [dependencies]
 base-scheduler = "0.9.0"
-rustls = { version = "0.23.46", default-features = false, features = ["std", "ring", "tls12"], optional = true }
+rustls-pki-types = { version = "1.16.0", features = ["std"] }
+zeroize = "1.8.2"
+# 0.23.48 or later, where aws-lc-rs puts the X25519MLKEM768 key exchange first without another feature. Name no other crypto provider feature of rustls, here or in development dependencies: with two in one build, rustls's `ClientConfig::builder` and `ServerConfig::builder` panic. The workspace's task tooling still turns on `ring` in workspace builds; see design/tls-crypto-provider.md.
+rustls = { version = "0.23.49", default-features = false, features = ["std", "aws_lc_rs", "tls12"], optional = true }
+rustls-native-certs = { version = "0.8.5", optional = true }
 event-listener = { version = "5.4.2", optional = true }
 futures-util = { version = "0.3.31", default-features = false, features = ["alloc", "async-await"], optional = true }
 
@@ -20,14 +24,18 @@ futures-util = { version = "0.3.31", default-features = false, features = ["allo
 base-scheduler-native = "0.9.0"
 base-scheduler-tokio = "0.9.0"
 futures-lite = "2.6.1"
-rcgen = "0.14.7"
+rcgen = { version = "0.14.7", default-features = false, features = ["aws_lc_rs", "pem"] }
 tokio = { version = "1.53.3", features = ["rt", "net", "time"] }
 
 [features]
-rustls = ["dep:rustls", "dep:event-listener", "dep:futures-util"]
+# The default TLS provider, configured without naming its implementation.
+tls = ["dep:rustls", "dep:rustls-native-certs", "dep:event-listener", "dep:futures-util"]
+# Also expose the implementation's rustls types. Rustls's own features stay on its dependency line: naming them here as `rustls/...` would turn this feature on whenever `tls` is.
+rustls = ["tls"]
 
 [package.metadata.docs.rs]
 all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [workspace]
 members = ["bake"]

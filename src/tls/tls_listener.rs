@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-use super::TlsAcceptor;
+use super::TlsAccept;
 use base_scheduler::{Cancellation, OperationResult, SocketAccept, SocketAddress, SocketClose};
 use std::io;
 
@@ -41,7 +41,7 @@ impl<L, T> TlsListener<L, T> {
     ) -> OperationResult<(T::Connection, SocketAddress)>
     where
         S: SocketAccept<Socket = L> + ?Sized,
-        T: TlsAcceptor<S, L>,
+        T: TlsAccept<S, L>,
     {
         cancellation.check()?;
         let (connection, peer) = scheduler

@@ -8,13 +8,13 @@ A server that closes a connection lingers: it ends its output with `WritableStre
 
 ### Where teardown waited
 
-When the application given to `RustlsConnection::with_duplex` returns successfully, teardown queues `close_notify` unless the writer's `finish` already has, then waits until the transmit lane has delivered everything issued so far, `close_notify` included. Only the duplex's cancellation bounds that wait. While a peer does not read, the socket accepts nothing once its send buffer is full, and a peer that keeps acknowledging with a zero window is never timed out by TCP.
+When the application given to `tls::Connection::with_duplex` returns successfully, teardown queues `close_notify` unless the writer's `finish` already has, then waits until the transmit lane has delivered everything issued so far, `close_notify` included. Only the duplex's cancellation bounds that wait. While a peer does not read, the socket accepts nothing once its send buffer is full, and a peer that keeps acknowledging with a zero window is never timed out by TCP.
 
 base-http runs a TLS connection with its I/O signal as the duplex's cancellation, and only a forced stop cancels it. Its linger calls `finish` inside a timeout, which drops the call when the time passes; the application then returns, and teardown waited for the same `close_notify` with no bound. A client that stopped reading held its connection, and its place in `max_connections`, until a stop was forced.
 
 ### Interface
 
-None changes. The behaviour of `finish` and `with_duplex` on the rustls duplex changes:
+None changes. The behaviour of `finish` and `with_duplex` on the default provider's duplex changes:
 
 - Teardown waits only for a `close_notify` it queues itself, as when the application returns without calling `finish`.
 - When the writer has already queued `close_notify` with `finish`, teardown neither sends another nor waits. If the half-close is unfinished, because the application cancelled or dropped its wait, teardown cancels the lanes and closes the socket, discarding the ciphertext the socket has not accepted. That can include the end of earlier output, such as a response's tail, as well as `close_notify`, so the peer receives a prefix of the output.
@@ -43,8 +43,8 @@ Decided by the user on 2026-12-13: the first three as recommended, and the fourt
 
 ## Scope
 
-- The rustls duplex's teardown in `with_duplex`, and the documentation of the duplex writer's `finish` and of `with_duplex`.
-- Not here: the sequential `RustlsConnection` operations, plain streams, and base-http's use of the bound.
+- The default provider's duplex teardown in `with_duplex`, and the documentation of the duplex writer's `finish`, of `with_duplex`, and of `TlsDuplex::with_duplex`, which states the same bound as a contract that every provider follows.
+- Not here: the sequential `tls::Connection` operations, plain streams, and base-http's use of the bound.
 
 ## Validation
 

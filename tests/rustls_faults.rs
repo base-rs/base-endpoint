@@ -11,11 +11,8 @@
 use base_endpoint::{
     stream::{ReadableStream, WritableStream},
     tls::{
-        TlsAcceptor, TlsConnector,
-        rustls::{
-            EncryptedSocketStreamReader, EncryptedSocketStreamWriter, RustlsAcceptor,
-            RustlsConnection, RustlsConnector,
-        },
+        Acceptor, Connection, Connector, EncryptedSocketStreamReader, EncryptedSocketStreamWriter,
+        TlsAccept, TlsConnect,
     },
 };
 use base_scheduler::{
@@ -400,16 +397,25 @@ static IDENTITY: LazyLock<Identity> = LazyLock::new(|| {
     }
 });
 
+// Configurations name their crypto provider: the workspace build also enables rustls's ring feature, through the task tooling, and with two provider features rustls cannot choose a default.
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
+
 fn client_config() -> ClientConfig {
     let mut roots = RootCertStore::empty();
     roots.add(IDENTITY.certificate.clone()).unwrap();
-    ClientConfig::builder()
+    ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth()
 }
 
 fn server_config() -> ServerConfig {
-    ServerConfig::builder()
+    ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(
             vec![IDENTITY.certificate.clone()],
@@ -490,8 +496,8 @@ fn stall<F: Future + ?Sized>(memory: &Memory, peer: &mut Peer, mut future: Pin<&
     }
 }
 
-fn connect(memory: &Memory, peer: &mut Peer) -> RustlsConnection<()> {
-    let connector = RustlsConnector::new(Arc::new(client_config()));
+fn connect(memory: &Memory, peer: &mut Peer) -> Connection<()> {
+    let connector = Connector::from_rustls(Arc::new(client_config()));
     let connection = run(
         memory,
         peer,
@@ -537,7 +543,7 @@ fn invalid_provider_configurations_fail_before_handshake_and_close_the_socket() 
     let result = run(
         &memory,
         &mut peer,
-        RustlsConnector::new(Arc::new(client)).connect(
+        Connector::from_rustls(Arc::new(client)).connect(
             &memory,
             (),
             "localhost",
@@ -550,7 +556,7 @@ fn invalid_provider_configurations_fail_before_handshake_and_close_the_socket() 
     let result = run(
         &memory,
         &mut peer,
-        RustlsAcceptor::new(Arc::new(server)).accept(&memory, (), &Cancellation::never()),
+        Acceptor::from_rustls(Arc::new(server)).accept(&memory, (), &Cancellation::never()),
     );
     let OperationError::Io(error) = result.unwrap_err() else {
         panic!("expected an I/O-wrapped TLS error")
@@ -576,7 +582,7 @@ fn handshake_lane_and_transport_failures_abort_the_socket() {
         let memory = Memory::default();
         let mut peer = Peer::new();
         configure(&mut memory.faults());
-        let connector = RustlsConnector::new(Arc::new(client_config()));
+        let connector = Connector::from_rustls(Arc::new(client_config()));
         let result = run(
             &memory,
             &mut peer,

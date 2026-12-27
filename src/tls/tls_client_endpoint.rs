@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-use super::TlsConnector;
+use super::TlsConnect;
 use crate::ConnectEndpoint;
 use base_scheduler::{Cancellation, OperationResult};
 
@@ -38,7 +38,7 @@ impl<S, E, T> ConnectEndpoint<S> for TlsClientEndpoint<E, T>
 where
     S: Sync + ?Sized,
     E: ConnectEndpoint<S>,
-    T: TlsConnector<S, E::Connection>,
+    T: TlsConnect<S, E::Connection>,
 {
     type Connection = T::Connection;
 

@@ -5,9 +5,7 @@ mod support;
 
 use base_endpoint::{
     AddressEndpoint, BindEndpoint, BindOptions, CompositeEndpoint, ConnectEndpoint,
-    tls::{
-        TlsAcceptor, TlsClientEndpoint, TlsConnector, TlsListener, TlsServerEndpoint, TlsSession,
-    },
+    tls::{TlsAccept, TlsClientEndpoint, TlsConnect, TlsListener, TlsServerEndpoint, TlsSession},
 };
 use base_scheduler::{Cancellation, OperationError, OperationResult, SocketClose};
 use futures_lite::future::block_on;
@@ -35,6 +33,10 @@ struct Session(usize);
 impl TlsSession for Session {
     fn negotiated_protocol(&self) -> Option<&[u8]> {
         Some(b"h2")
+    }
+
+    fn peer_certificates(&self) -> impl ExactSizeIterator<Item = &[u8]> + Send {
+        std::iter::empty()
     }
 }
 
@@ -70,7 +72,7 @@ impl SimulatedTls {
     }
 }
 
-impl TlsConnector<Model, usize> for SimulatedTls {
+impl TlsConnect<Model, usize> for SimulatedTls {
     type Connection = Session;
 
     async fn connect(
@@ -85,7 +87,7 @@ impl TlsConnector<Model, usize> for SimulatedTls {
     }
 }
 
-impl TlsAcceptor<Model, usize> for SimulatedTls {
+impl TlsAccept<Model, usize> for SimulatedTls {
     type Connection = Session;
 
     async fn accept(

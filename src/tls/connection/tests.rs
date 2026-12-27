@@ -5,6 +5,7 @@ use super::*;
 use base_scheduler::{IoBufSequence, OperationError, SocketSendFlags};
 use futures_lite::future::block_on;
 use std::io::IoSlice;
+use std::sync::Arc;
 
 #[derive(Default)]
 struct ShortWriter {
@@ -77,12 +78,16 @@ impl SocketStreamWriter for ShortWriter {
     }
 }
 
-fn client_state() -> Connection {
-    let config = ::rustls::ClientConfig::builder()
-        .with_root_certificates(::rustls::RootCertStore::empty())
-        .with_no_client_auth();
+fn client_state() -> ::rustls::Connection {
+    let config = ::rustls::ClientConfig::builder_with_provider(Arc::new(
+        ::rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(::rustls::RootCertStore::empty())
+    .with_no_client_auth();
     ::rustls::ClientConnection::new(
-        std::sync::Arc::new(config),
+        Arc::new(config),
         ::rustls::pki_types::ServerName::try_from("localhost").unwrap(),
     )
     .unwrap()
@@ -97,7 +102,7 @@ fn cancelling_partial_ciphertext_output_resumes_without_losing_or_duplicating_by
         while state.wants_write() {
             state.write_tls(&mut expected).unwrap();
         }
-        let mut connection = RustlsConnection::new((), state);
+        let mut connection = Connection::new((), state);
         connection.outgoing = expected.clone();
         let mut writer = ShortWriter {
             cancel_at: Some(14),
@@ -126,7 +131,7 @@ fn cancelling_partial_ciphertext_output_resumes_without_losing_or_duplicating_by
 #[test]
 fn zero_progress_writes_report_write_zero_and_retain_the_pending_record() {
     block_on(async {
-        let mut connection = RustlsConnection::new((), client_state());
+        let mut connection = Connection::new((), client_state());
         let mut writer = ShortWriter {
             zero: true,
             ..Default::default()
@@ -139,4 +144,24 @@ fn zero_progress_writes_report_write_zero_and_retain_the_pending_record() {
         assert_eq!(connection.outgoing_start, 0);
         assert!(!connection.outgoing.is_empty());
     });
+}
+
+#[test]
+fn plaintext_errors_name_no_implementation_and_keep_other_errors() {
+    // rustls's own error for a transport EOF without a close notification.
+    let mut state = client_state();
+    assert_eq!(state.read_tls(&mut io::empty()).unwrap(), 0);
+    let error = state.reader().read(&mut [0; 1]).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    assert!(error.to_string().contains("rustls"), "{error}");
+    let truncated = plaintext_error(error);
+    assert_eq!(truncated.kind(), io::ErrorKind::UnexpectedEof);
+    assert!(
+        !format!("{truncated} {truncated:?}").contains("rustls"),
+        "{truncated:?}"
+    );
+
+    let other = plaintext_error(io::Error::new(io::ErrorKind::InvalidData, "bad record"));
+    assert_eq!(other.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(other.to_string(), "bad record");
 }
