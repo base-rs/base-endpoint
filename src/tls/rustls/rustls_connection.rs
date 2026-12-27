@@ -2,7 +2,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 use super::tls_error;
-use crate::tls::{TlsSession, TlsStream};
+use crate::tls::{TlsSession, TlsStream, TlsTransport};
 use ::rustls::{Connection, pki_types::CertificateDer};
 use base_scheduler::{
     Cancellation, OperationError, OperationResult, SocketClose, SocketStreamReader,
@@ -291,6 +291,14 @@ impl<C> RustlsConnection<C> {
         self.incoming_start += count;
         self.state.process_new_packets().map_err(tls_error)?;
         Ok(count)
+    }
+}
+
+impl<C> TlsTransport for RustlsConnection<C> {
+    type Transport = C;
+
+    fn transport(&self) -> &C {
+        &self.socket
     }
 }
 

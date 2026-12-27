@@ -59,18 +59,22 @@
 mod tls_acceptor;
 mod tls_client_endpoint;
 mod tls_connector;
+mod tls_duplex;
 mod tls_listener;
 mod tls_server_endpoint;
 mod tls_session;
 mod tls_stream;
+mod tls_transport;
 
 pub use tls_acceptor::TlsAcceptor;
 pub use tls_client_endpoint::TlsClientEndpoint;
 pub use tls_connector::TlsConnector;
+pub use tls_duplex::TlsDuplex;
 pub use tls_listener::TlsListener;
 pub use tls_server_endpoint::TlsServerEndpoint;
 pub use tls_session::TlsSession;
 pub use tls_stream::TlsStream;
+pub use tls_transport::TlsTransport;
 
 #[cfg(feature = "rustls")]
 pub mod rustls;

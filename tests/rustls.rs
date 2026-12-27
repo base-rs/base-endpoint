@@ -6,7 +6,8 @@
 use base_endpoint::{
     AddressEndpoint, BindEndpoint, BindOptions, ConnectEndpoint,
     tls::{
-        TlsAcceptor, TlsClientEndpoint, TlsConnector, TlsServerEndpoint, TlsSession, TlsStream,
+        TlsAcceptor, TlsClientEndpoint, TlsConnector, TlsDuplex, TlsServerEndpoint, TlsSession,
+        TlsStream,
         rustls::{RustlsAcceptor, RustlsConnector},
     },
 };
@@ -23,8 +24,9 @@ use rustls::{
     pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName},
 };
 use std::{
+    future::Future,
     io::{Read, Write},
-    net::{TcpListener, TcpStream},
+    net::{SocketAddr, TcpListener, TcpStream},
     sync::Arc,
     time::Duration,
 };
@@ -200,6 +202,141 @@ where
         })
         .await
         .unwrap();
+}
+
+// A server written as base-http writes one: generic over the connection, naming no provider, and fixing the transport type in the same bound.
+async fn serve_echo<S, C>(
+    scheduler: &S,
+    connection: C,
+) -> Result<(SocketAddr, usize), OperationError>
+where
+    S: SocketLocalAddress + Sync + ?Sized,
+    C: TlsDuplex<S, Transport = S::Socket>,
+{
+    use base_endpoint::stream::{ReadableStream, WritableStream};
+    assert_eq!(connection.negotiated_protocol(), Some(b"test/1".as_slice()));
+    let local = scheduler.socket_local_address(connection.transport())?;
+    let echoed = connection
+        .with_duplex(
+            scheduler,
+            &Cancellation::never(),
+            |mut reader, mut writer| async move {
+                let never = Cancellation::never();
+                let mut buffer = [0; 4096];
+                let mut echoed = 0;
+                loop {
+                    let count = reader.read_into(&mut buffer, &never).await?;
+                    if count == 0 {
+                        break;
+                    }
+                    let mut data = &buffer[..count];
+                    while !data.is_empty() {
+                        data = &data[writer.write(data, &never).await?..];
+                    }
+                    echoed += count;
+                }
+                writer.finish(&never).await?;
+                Ok::<usize, OperationError>(echoed)
+            },
+        )
+        .await?;
+    Ok((local, echoed))
+}
+
+// Generic code that spawns the server needs its future to be `Send` from the trait's signature alone.
+fn spawnable<'a, S, C>(
+    scheduler: &'a S,
+    connection: C,
+) -> impl Future<Output = Result<(SocketAddr, usize), OperationError>> + Send + 'a
+where
+    S: SocketLocalAddress + Sync + ?Sized,
+    C: TlsDuplex<S, Transport = S::Socket> + 'a,
+{
+    serve_echo(scheduler, connection)
+}
+
+async fn generic_duplex_echo<S>(scheduler: &S)
+where
+    S: SocketOpen
+        + SocketBind
+        + SocketListen
+        + SocketAccept
+        + SocketClose
+        + SocketLocalAddress
+        + SocketStreamReading
+        + SocketStreamWriting
+        + Clock,
+    S::Socket: 'static,
+{
+    scheduler
+        .timeout(Duration::from_secs(15), async {
+            for tls12 in [false, true] {
+                let (client_config, server_config) = configs(tls12);
+                let server = TlsServerEndpoint::new(
+                    AddressEndpoint::new("127.0.0.1:0".parse().unwrap()),
+                    RustlsAcceptor::new(server_config),
+                );
+                let listener = server
+                    .bind(scheduler, BindOptions::default(), &Cancellation::never())
+                    .await
+                    .unwrap()
+                    .remove(0);
+                let address = scheduler.socket_local_address(listener.listener()).unwrap();
+                let size = 256 * 1024 + 7;
+                let peer = std::thread::spawn(move || {
+                    let socket = TcpStream::connect(address).unwrap();
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(10)))
+                        .unwrap();
+                    let mut stream = rustls::StreamOwned::new(
+                        rustls::ClientConnection::new(
+                            client_config,
+                            ServerName::try_from("localhost").unwrap(),
+                        )
+                        .unwrap(),
+                        socket,
+                    );
+                    let payload = (0..size)
+                        .map(|index| (index % 253) as u8)
+                        .collect::<Vec<_>>();
+                    stream.write_all(&payload).unwrap();
+                    stream.conn.send_close_notify();
+                    stream.flush().unwrap();
+                    let mut echoed = Vec::new();
+                    stream.read_to_end(&mut echoed).unwrap();
+                    assert_eq!(echoed, payload);
+                });
+                let (connection, _) = listener
+                    .accept(scheduler, &Cancellation::never())
+                    .await
+                    .unwrap();
+                let (local, echoed) = spawnable(scheduler, connection).await.unwrap();
+                assert_eq!(local, address);
+                assert_eq!(echoed, size);
+                listener.close(scheduler).await.unwrap();
+                peer.join().unwrap();
+            }
+        })
+        .await
+        .unwrap();
+}
+
+#[test]
+fn generic_duplex_consumers_serve_through_the_provider_neutral_trait() {
+    let scheduler = native();
+    block_on(async {
+        generic_duplex_echo(&scheduler).await;
+        scheduler.shutdown().await;
+    });
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let scheduler = TokioScheduler::new(runtime.handle().clone());
+    runtime.block_on(async {
+        generic_duplex_echo(&scheduler).await;
+        scheduler.shutdown().await;
+    });
 }
 
 #[test]

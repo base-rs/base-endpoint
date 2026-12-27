@@ -2,7 +2,10 @@
 // Copyright, 2026, by Samuel Williams.
 
 use super::RustlsConnection;
-use crate::stream::{ReadableStream, WritableStream};
+use crate::{
+    stream::{ReadableStream, WritableStream},
+    tls::TlsDuplex,
+};
 use base_scheduler::{
     Cancellation, OperationError, OperationResult, SocketClose, SocketStreamReader,
     SocketStreamReading, SocketStreamWriter, SocketStreamWriting,
@@ -19,6 +22,38 @@ use std::{
 };
 
 const CAPACITY: usize = 16 * 1024;
+
+impl<S> TlsDuplex<S> for RustlsConnection<S::Socket>
+where
+    S: SocketStreamReading + SocketStreamWriting + SocketClose + ?Sized,
+    S::Socket: 'static,
+{
+    type Reader<'scope>
+        = EncryptedSocketStreamReader<'scope>
+    where
+        S: 'scope;
+    type Writer<'scope>
+        = EncryptedSocketStreamWriter<'scope>
+    where
+        S: 'scope;
+
+    // Return the inherent method's future itself, adding no state machine.
+    fn with_duplex<'scope, F, Fut, T, E>(
+        self,
+        scheduler: &'scope S,
+        cancellation: &Cancellation,
+        application: F,
+    ) -> impl Future<Output = Result<T, E>> + Send
+    where
+        S: 'scope,
+        F: FnOnce(Self::Reader<'scope>, Self::Writer<'scope>) -> Fut + Send,
+        Fut: Future<Output = Result<T, E>> + Send,
+        T: Send,
+        E: From<OperationError> + From<io::Error> + Send,
+    {
+        RustlsConnection::with_duplex(self, scheduler, cancellation, application)
+    }
+}
 
 #[cfg(test)]
 mod tests;
