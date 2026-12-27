@@ -16,6 +16,7 @@ use std::{
     convert::Infallible,
     future::{Future, poll_fn},
     io::{self, BufRead, Read, Write},
+    mem::ManuallyDrop,
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     task::{Context, Poll, Wake, Waker},
@@ -57,6 +58,21 @@ where
 
 #[cfg(test)]
 mod tests;
+
+/// `None` when a failed plaintext read would block, otherwise its error.
+///
+/// `kind` decodes an OS error through a call that could unwind, so if the error were dropped normally, an unwinding path would have to drop it; whenever other code in the crate keeps that drop out of line, the error is then stored to memory on every read. Only an OS error makes the call, and only a custom error owns anything, so the error is held in `ManuallyDrop` and only a custom one is dropped.
+#[inline(always)]
+fn failed_read(error: io::Error) -> Option<io::Error> {
+    let error = ManuallyDrop::new(error);
+    if error.kind() != io::ErrorKind::WouldBlock {
+        return Some(ManuallyDrop::into_inner(error));
+    }
+    if error.get_ref().is_some() {
+        drop(ManuallyDrop::into_inner(error));
+    }
+    None
+}
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
@@ -320,10 +336,10 @@ impl Shared {
                 state.plaintext = state.plaintext.saturating_sub(count);
                 Some(Ok(count))
             }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                state.failure.as_ref().map(|failure| Err(failure.error()))
-            }
-            Err(error) => Some(Err(error.into())),
+            Err(error) => match failed_read(error) {
+                None => state.failure.as_ref().map(|failure| Err(failure.error())),
+                Some(error) => Some(Err(error.into())),
+            },
         }
     }
 }
