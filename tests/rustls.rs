@@ -213,34 +213,46 @@ where
     S: SocketLocalAddress + Sync + ?Sized,
     C: TlsDuplex<S, Transport = S::Socket>,
 {
-    use base_endpoint::stream::{ReadableStream, WritableStream};
     assert_eq!(connection.negotiated_protocol(), Some(b"test/1".as_slice()));
     let local = scheduler.socket_local_address(connection.transport())?;
-    let echoed = connection
-        .with_duplex(
-            scheduler,
-            &Cancellation::never(),
-            |mut reader, mut writer| async move {
-                let never = Cancellation::never();
-                let mut buffer = [0; 4096];
-                let mut echoed = 0;
-                loop {
-                    let count = reader.read_into(&mut buffer, &never).await?;
-                    if count == 0 {
-                        break;
-                    }
-                    let mut data = &buffer[..count];
-                    while !data.is_empty() {
-                        data = &data[writer.write(data, &never).await?..];
-                    }
-                    echoed += count;
-                }
-                writer.finish(&never).await?;
-                Ok::<usize, OperationError>(echoed)
-            },
-        )
-        .await?;
+    let cancellation = Cancellation::never();
+    let echoed = echo(scheduler, &cancellation, connection).await?;
     Ok((local, echoed))
+}
+
+// Returns `with_duplex`'s future from a plain function, as `with_duplex`'s documentation advises before Rust 1.92, so that `serve_echo` is `Send` on the minimum supported Rust version too.
+fn echo<'a, S, C>(
+    scheduler: &'a S,
+    cancellation: &'a Cancellation,
+    connection: C,
+) -> impl Future<Output = Result<usize, OperationError>> + Send + 'a
+where
+    S: Sync + ?Sized,
+    C: TlsDuplex<S> + 'a,
+{
+    use base_endpoint::stream::{ReadableStream, WritableStream};
+    connection.with_duplex(
+        scheduler,
+        cancellation,
+        |mut reader, mut writer| async move {
+            let never = Cancellation::never();
+            let mut buffer = [0; 4096];
+            let mut echoed = 0;
+            loop {
+                let count = reader.read_into(&mut buffer, &never).await?;
+                if count == 0 {
+                    break;
+                }
+                let mut data = &buffer[..count];
+                while !data.is_empty() {
+                    data = &data[writer.write(data, &never).await?..];
+                }
+                echoed += count;
+            }
+            writer.finish(&never).await?;
+            Ok::<usize, OperationError>(echoed)
+        },
+    )
 }
 
 // Generic code that spawns the server needs its future to be `Send` from the trait's signature alone.
