@@ -15,6 +15,7 @@ base-scheduler = "0.9.0"
 rustls-pki-types = { version = "1.16.0", features = ["std"] }
 zeroize = "1.8.2"
 rustls = { version = "0.23.46", default-features = false, features = ["std", "ring", "tls12"], optional = true }
+rustls-native-certs = { version = "0.8.3", optional = true }
 event-listener = { version = "5.4.2", optional = true }
 futures-util = { version = "0.3.31", default-features = false, features = ["alloc", "async-await"], optional = true }
 
@@ -27,7 +28,7 @@ tokio = { version = "1.53.3", features = ["rt", "net", "time"] }
 
 [features]
 # The default TLS provider, configured without naming its implementation.
-tls = ["dep:rustls", "dep:event-listener", "dep:futures-util"]
+tls = ["dep:rustls", "dep:rustls-native-certs", "dep:event-listener", "dep:futures-util"]
 # Also expose the implementation's rustls types. Rustls's own features stay on its dependency line: naming them here as `rustls/...` would turn this feature on whenever `tls` is.
 rustls = ["tls"]
 

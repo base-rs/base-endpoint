@@ -81,6 +81,13 @@ impl<C> Connection<C> {
         &self.socket
     }
 
+    /// The rustls connection state, for what only rustls reports, such as the negotiated protocol version or cipher suite.
+    #[cfg(feature = "rustls")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "rustls")))]
+    pub fn rustls(&self) -> &::rustls::Connection {
+        &self.state
+    }
+
     /// The authenticated peer's certificate chain, if supplied. Server connections only have a peer chain when client authentication completed.
     pub fn peer_certificates(&self) -> Option<&[CertificateDer<'static>]> {
         self.state.peer_certificates()

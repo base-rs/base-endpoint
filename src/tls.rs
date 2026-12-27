@@ -73,6 +73,8 @@ mod acceptor;
 mod connection;
 #[cfg(feature = "tls")]
 mod connector;
+#[cfg(feature = "tls")]
+mod rustls_config;
 
 #[cfg(feature = "tls")]
 #[cfg_attr(docsrs, doc(cfg(feature = "tls")))]

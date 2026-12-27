@@ -2,8 +2,9 @@
 // Copyright, 2026, by Samuel Williams.
 
 use super::{
-    Connection, TlsConnect,
+    Configuration, Connection, TlsConnect,
     connection::{establish, tls_error},
+    rustls_config,
 };
 use ::rustls::{ClientConfig, ClientConnection, pki_types::ServerName};
 use base_scheduler::{
@@ -18,6 +19,22 @@ pub struct Connector {
 }
 
 impl Connector {
+    /// Build a client from a neutral configuration, verifying servers against its trust store, or not at all with [`Verification::None`](super::Verification::None), and presenting its identity, if any, as a client certificate. It offers TLS 1.2 and 1.3 and no ALPN protocols.
+    ///
+    /// The system's certificates, if the trust store includes them, are read now, once. The crypto implementation is the process-wide default if the application installed one before this call, and otherwise the built-in one; so two equal configurations can build connectors that use different cryptography.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when the configuration has no trust store and does not disable verification, or when its identity's key is unusable or does not match its certificate; `InvalidData` for a trusted certificate that does not parse; `NotFound` when the system's store gives no certificates and none were given explicitly. The type of any error source is unspecified.
+    pub fn new(configuration: &Configuration) -> io::Result<Self> {
+        Ok(Self {
+            config: Arc::new(rustls_config::client_config(
+                configuration,
+                rustls_config::default_provider(),
+            )?),
+        })
+    }
+
     /// Share an explicitly configured rustls client configuration, which may use any rustls crypto provider.
     #[cfg(feature = "rustls")]
     #[cfg_attr(docsrs, doc(cfg(feature = "rustls")))]

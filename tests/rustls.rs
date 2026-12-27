@@ -6,8 +6,9 @@
 use base_endpoint::{
     AddressEndpoint, BindEndpoint, BindOptions, ConnectEndpoint,
     tls::{
-        Acceptor, Connector, TlsAccept, TlsClientEndpoint, TlsConnect, TlsDuplex,
-        TlsServerEndpoint, TlsSession, TlsStream,
+        Acceptor, Certificate, Configuration, Connector, Identity, KeyFormat, PrivateKey,
+        TlsAccept, TlsClientEndpoint, TlsConnect, TlsDuplex, TlsServerEndpoint, TlsSession,
+        TlsStream, Verification,
     },
 };
 use base_scheduler::{
@@ -539,6 +540,91 @@ fn invalid_names_untrusted_certificates_and_alpn_mismatch_fail_without_plaintext
         }
         scheduler.shutdown().await;
     });
+}
+
+#[test]
+fn disabled_verification_still_checks_tls12_and_tls13_handshake_signatures() {
+    let scheduler = native();
+    block_on(async {
+        for tls12 in [false, true] {
+            let (_, server_config) = configs(tls12);
+            let server = TlsServerEndpoint::new(
+                AddressEndpoint::new("127.0.0.1:0".parse().unwrap()),
+                Acceptor::from_rustls(server_config),
+            );
+            let listener = server
+                .bind(&scheduler, BindOptions::default(), &Cancellation::never())
+                .await
+                .unwrap()
+                .remove(0);
+            let address = scheduler.socket_local_address(listener.listener()).unwrap();
+            let mut client_config = rustls::ClientConfig::clone(
+                &base_endpoint::tls::rustls::client_config(
+                    &Configuration::new().with_verification(Verification::None),
+                    Arc::new(rustls::crypto::ring::default_provider()),
+                )
+                .unwrap(),
+            );
+            client_config.alpn_protocols = vec![b"test/1".to_vec()];
+            // An untrusted certificate for another name is accepted.
+            let client = TlsClientEndpoint::new(
+                AddressEndpoint::new(address),
+                Connector::from_rustls(Arc::new(client_config)),
+                "unrelated.test",
+            );
+            let (client, accepted) = zip(
+                client.connect(&scheduler, &Cancellation::never()),
+                listener.accept(&scheduler, &Cancellation::never()),
+            )
+            .await;
+            let mut client = client.unwrap();
+            let (mut accepted, _) = accepted.unwrap();
+            assert_eq!(
+                client.rustls().protocol_version(),
+                Some(if tls12 {
+                    rustls::ProtocolVersion::TLSv1_2
+                } else {
+                    rustls::ProtocolVersion::TLSv1_3
+                })
+            );
+            write_all(&mut accepted, &scheduler, b"signed").await;
+            accepted
+                .close(&scheduler, &Cancellation::never())
+                .await
+                .unwrap();
+            assert_eq!(read_to_end(&mut client, &scheduler).await, b"signed");
+            client
+                .close(&scheduler, &Cancellation::never())
+                .await
+                .unwrap();
+            listener.close(&scheduler).await.unwrap();
+        }
+        scheduler.shutdown().await;
+    });
+}
+
+#[test]
+fn configurations_compile_only_for_providers_that_support_a_safe_protocol_version() {
+    let (cert, key) = identity();
+    let identity = Identity::new(
+        vec![Certificate::from_der(cert.to_vec())],
+        PrivateKey::from_der(KeyFormat::Pkcs8, key.secret_pkcs8_der().to_vec()),
+    )
+    .unwrap();
+    let provider = Arc::new(rustls::crypto::CryptoProvider {
+        cipher_suites: Vec::new(),
+        ..rustls::crypto::ring::default_provider()
+    });
+    let configuration = Configuration::new()
+        .with_identity(identity)
+        .with_verification(Verification::None);
+    for error in [
+        base_endpoint::tls::rustls::client_config(&configuration, provider.clone()).unwrap_err(),
+        base_endpoint::tls::rustls::server_config(&configuration, provider).unwrap_err(),
+    ] {
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(error.get_ref().unwrap().is::<rustls::Error>());
+    }
 }
 
 #[test]
