@@ -29,7 +29,7 @@ The user asked whether the interface costs performance. Measured on aiko (Ryzen 
 | Open | 1,720 instructions | 1,723 instructions | 1,639 instructions |
 | Header mask | 7.8 ns, 158 instructions | 6.5 ns, 142 instructions | 4.5 ns, 78 instructions |
 
-The figures hold within 5% with `codegen-units = 1`. The interface itself adds 4 instructions to sealing, for the limit check and the tag copy, none to opening, and 16 to the mask: rustls applies a mask rather than returning one, so the default provider applies it to a zeroed short header and reads it back. Most of the gap to aws-lc-rs called directly comes from rustls's boxed keys and its generic header masking. That gap is about 105 instructions, or 4%, for each full-size packet sent, and about 160 for each received, which also removes header protection. A provider that calls aws-lc-rs directly could recover it without changing the interface.
+The figures hold within 5% with `codegen-units = 1`. The interface itself adds 4 instructions to sealing, for the limit check and the tag copy, none to opening, and 16 to the mask: rustls applies a mask rather than returning one, so the default provider applies it to a zeroed short header and reads it back. Most of the gap to aws-lc-rs called directly comes from rustls's boxed keys and its generic header masking. That gap is about 107 instructions for each full-size packet sent, which is sealed and masked: 6.5% of the instructions (1,761 against 1,654) and 4% of the time (130.6 ns against 125.2 ns). For each packet received, which is opened and has its header protection removed, it is about 160 instructions, 9.4% (1,878 against 1,717). A provider that calls aws-lc-rs directly could recover it without changing the interface.
 
 ## Scope
 
