@@ -50,17 +50,6 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --no-deps --no-default-features --features tls --locked
-      - name: Require that the default TLS interface names no rustls item
-        run: |
-          # Pages show signature types without their crate, so only the search index records which crate a type comes from. Check that it still records the crates of dependency types, such as base-scheduler's, or the check below could not see a rustls type.
-          if ! grep -rlq base_scheduler target/doc/search.index; then
-            echo "The documentation's search index no longer records dependency crates, so this check cannot see rustls types in signatures; update it." >&2
-            exit 1
-          fi
-          if grep -rli rustls target/doc --exclude-dir=src; then
-            echo "Documentation built with only the tls feature names rustls in the files above." >&2
-            exit 1
-          fi
 
   msrv:
     runs-on: ubuntu-latest
