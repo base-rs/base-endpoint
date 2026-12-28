@@ -15,7 +15,7 @@ use std::{fmt, io, sync::Arc};
 /// The default TLS client provider. Build it from a [`Configuration`] with [`new`](Self::new), and set ALPN with [`TlsAlpn`](super::TlsAlpn). DNS names and IP literals are verified against the server's certificate, unless the configuration disables verification. The system's trust roots are used only when the trust store includes them.
 #[derive(Clone)]
 pub struct Connector {
-    config: Arc<ClientConfig>,
+    pub(in crate::tls) config: Arc<ClientConfig>,
 }
 
 impl Connector {

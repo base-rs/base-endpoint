@@ -12,6 +12,7 @@
 //! - [`TlsStream<S>`](TlsStream) supplies sequential reads, buffered writes, flushing, TLS shutdown and transport closure.
 //! - [`TlsDuplex<S>`](TlsDuplex) runs an application with concurrent plaintext input and output.
 //! - [`TlsTransport`] borrows the transport, for example to read its addresses.
+//! - [`quic`] carries a handshake in QUIC's CRYPTO frames instead of TLS records, and yields the packet and header protection keys of [RFC 9001](https://www.rfc-editor.org/rfc/rfc9001.html), as the provider's own types.
 //!
 //! [`TlsClientEndpoint::new(endpoint, connector, server_name)`](TlsClientEndpoint::new) implements the same connection contract as other endpoints and returns the provider's TLS connection. [`TlsServerEndpoint::new(endpoint, acceptor)`](TlsServerEndpoint::new) implements binding and returns [`TlsListener`] values; their `accept` method accepts and handshakes one native scheduler connection. A failed handshake leaves the listener available for another accept. Custom listener types can access the underlying listener and provider directly. Wrap composite binding inside the TLS server endpoint.
 //!
@@ -104,6 +105,8 @@ pub use tls_server_endpoint::TlsServerEndpoint;
 pub use tls_session::TlsSession;
 pub use tls_stream::TlsStream;
 pub use tls_transport::TlsTransport;
+
+pub mod quic;
 
 #[cfg(feature = "tls")]
 mod acceptor;

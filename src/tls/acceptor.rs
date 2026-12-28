@@ -15,7 +15,7 @@ use std::{fmt, io, sync::Arc};
 /// The default TLS server provider, applying its configured identity, client-authentication policy and ALPN selection. Build it from a [`Configuration`] with [`new`](Self::new), and set ALPN with [`TlsAlpn`](super::TlsAlpn).
 #[derive(Clone)]
 pub struct Acceptor {
-    config: Arc<ServerConfig>,
+    pub(in crate::tls) config: Arc<ServerConfig>,
 }
 
 impl Acceptor {
