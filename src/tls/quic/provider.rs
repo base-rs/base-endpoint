@@ -11,7 +11,55 @@ use ::rustls::{
     pki_types::ServerName,
     quic::{self, Secrets},
 };
-use std::{fmt, io};
+use aws_lc_rs::aead::{AES_128_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
+use std::{fmt, io, sync::OnceLock};
+
+/// RFC 9001 §5.8's Retry key, for QUIC version 1.
+const RETRY_KEY_1: [u8; 16] = [
+    0xbe, 0x0c, 0x69, 0x0b, 0x9f, 0x66, 0x57, 0x5a, 0x1d, 0x76, 0x6b, 0x54, 0xe3, 0x68, 0xc8, 0x4e,
+];
+
+/// RFC 9001 §5.8's Retry nonce, for QUIC version 1.
+const RETRY_NONCE_1: [u8; NONCE_LEN] = [
+    0x46, 0x15, 0x99, 0xd3, 0x5d, 0x63, 0x2b, 0xf2, 0x23, 0x98, 0x25, 0xbb,
+];
+
+/// RFC 9369 §3.3.3's Retry key, for QUIC version 2.
+const RETRY_KEY_2: [u8; 16] = [
+    0x8f, 0xb4, 0xb0, 0x1b, 0x56, 0xac, 0x48, 0xe2, 0x60, 0xfb, 0xcb, 0xce, 0xad, 0x7c, 0xcc, 0x92,
+];
+
+/// RFC 9369 §3.3.3's Retry nonce, for QUIC version 2.
+const RETRY_NONCE_2: [u8; NONCE_LEN] = [
+    0xd8, 0x69, 0x69, 0xbc, 0x2d, 0x7c, 0x6d, 0x99, 0x90, 0xef, 0xb0, 0x4a,
+];
+
+/// The Retry Integrity Tag of `pseudo_packet` for `version`.
+///
+/// aws-lc-rs, which rustls's `aws_lc_rs` feature already builds, computes it whatever crypto provider the configuration names: rustls's stable interface builds AES-128-GCM keys only from secrets it derives, never from a fixed key. Each version's key is expanded once per process.
+fn retry_tag(version: Version, pseudo_packet: &[u8]) -> [u8; TAG_SIZE] {
+    static KEYS: [OnceLock<LessSafeKey>; 2] = [OnceLock::new(), OnceLock::new()];
+    let (slot, key, nonce) = match version {
+        Version::V1 => (&KEYS[0], &RETRY_KEY_1, RETRY_NONCE_1),
+        Version::V2 => (&KEYS[1], &RETRY_KEY_2, RETRY_NONCE_2),
+    };
+    let key = slot.get_or_init(|| {
+        LessSafeKey::new(
+            UnboundKey::new(&AES_128_GCM, key).expect("an AES-128-GCM key is 16 bytes"),
+        )
+    });
+    // SECURITY: Every Retry of a version reuses one nonce under one key, which RFC 9001 §5.8 and RFC 9369 §3.3.3 fix and publish. That is safe because the tag conceals nothing: the plaintext is empty, and the tag only proves that its sender saw the client's Initial, whose destination identifier the pseudo-packet holds.
+    let tag = key
+        .seal_in_place_separate_tag(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::from(pseudo_packet),
+            &mut [],
+        )
+        .expect("AES-128-GCM seals an empty plaintext with up to 2^61 bytes of associated data, more than memory holds");
+    let mut output = [0; TAG_SIZE];
+    output.copy_from_slice(tag.as_ref());
+    output
+}
 
 /// The default provider's payload key.
 pub struct QuicPacketKey(Box<dyn quic::PacketKey>);
@@ -243,6 +291,15 @@ impl QuicConnect for Connector {
         .map_err(unsupported)?;
         Ok(QuicConnection::new(connection.into()))
     }
+
+    fn retry_integrity_tag(
+        &self,
+        version: Version,
+        pseudo_packet: &[u8],
+    ) -> io::Result<[u8; TAG_SIZE]> {
+        self.config.check_quic().map_err(unsupported)?;
+        Ok(retry_tag(version, pseudo_packet))
+    }
 }
 
 impl QuicAccept for Acceptor {
@@ -269,6 +326,15 @@ impl QuicAccept for Acceptor {
         )
         .map_err(unsupported)?;
         Ok(QuicConnection::new(connection.into()))
+    }
+
+    fn retry_integrity_tag(
+        &self,
+        version: Version,
+        pseudo_packet: &[u8],
+    ) -> io::Result<[u8; TAG_SIZE]> {
+        self.config.quic_initial_suite().map_err(unsupported)?;
+        Ok(retry_tag(version, pseudo_packet))
     }
 }
 

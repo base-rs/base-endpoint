@@ -178,6 +178,127 @@ fn initial_packets_of_version_2_match_rfc_9369() {
     );
 }
 
+/// The space a server leaves before a Retry packet for the original destination connection ID and its size: one more than the largest identifier (RFC 9000 §17.2).
+const RETRY_PREFIX_SIZE: usize = 21;
+
+/// Checks the Retry Integrity Tag that ends `packet`, a Retry sent in response to the appendices' client Initial, from the connector and the acceptor.
+fn retry_tags(version: Version, other: Version, packet: &str) {
+    let packet = hex(packet);
+    let (retry, tag) = packet.split_at(packet.len() - TAG_SIZE);
+    // As a server assembles it: the identifier and its size written in the space before the packet, so that the pseudo-packet is never copied.
+    let mut buffer = vec![0; RETRY_PREFIX_SIZE];
+    buffer.extend_from_slice(retry);
+    let start = RETRY_PREFIX_SIZE - CONNECTION_ID.len() - 1;
+    buffer[start] = CONNECTION_ID.len() as u8;
+    buffer[start + 1..RETRY_PREFIX_SIZE].copy_from_slice(&CONNECTION_ID);
+    let pseudo_packet = &buffer[start..];
+    assert_eq!(pseudo_packet.len(), 1 + CONNECTION_ID.len() + retry.len());
+
+    let party = Party::new();
+    let (connector, acceptor) = (party.connector(), party.acceptor());
+    for _ in 0..2 {
+        assert_eq!(
+            acceptor
+                .retry_integrity_tag(version, pseudo_packet)
+                .unwrap(),
+            tag
+        );
+        assert_eq!(
+            connector
+                .retry_integrity_tag(version, pseudo_packet)
+                .unwrap(),
+            tag
+        );
+    }
+    // The other version's key, or any changed byte, such as of the identifier the packet does not carry, gives another tag.
+    assert_ne!(
+        connector.retry_integrity_tag(other, pseudo_packet).unwrap(),
+        tag
+    );
+    for index in [0, 1, CONNECTION_ID.len(), pseudo_packet.len() - 1] {
+        let mut changed = pseudo_packet.to_vec();
+        changed[index] ^= 1;
+        assert_ne!(
+            connector.retry_integrity_tag(version, &changed).unwrap(),
+            tag
+        );
+    }
+}
+
+#[test]
+fn retry_tags_of_version_1_match_rfc_9001() {
+    retry_tags(Version::V1, Version::V2, vectors::RETRY_PACKET_1);
+}
+
+#[test]
+fn retry_tags_of_version_2_match_rfc_9369() {
+    retry_tags(Version::V2, Version::V1, vectors::RETRY_PACKET_2);
+}
+
+/// A provider written before Retry tags, which implements only the required methods.
+struct Earlier<T>(T);
+
+impl QuicConnect for Earlier<Connector> {
+    type Session = QuicConnection;
+
+    fn initial_keys(
+        &self,
+        version: Version,
+        connection_id: &[u8],
+    ) -> io::Result<SessionKeys<QuicConnection>> {
+        self.0.initial_keys(version, connection_id)
+    }
+
+    fn connect(
+        &self,
+        server_name: &str,
+        version: Version,
+        transport_parameters: &[u8],
+    ) -> io::Result<QuicConnection> {
+        self.0.connect(server_name, version, transport_parameters)
+    }
+}
+
+impl QuicAccept for Earlier<Acceptor> {
+    type Session = QuicConnection;
+
+    fn initial_keys(
+        &self,
+        version: Version,
+        connection_id: &[u8],
+    ) -> io::Result<SessionKeys<QuicConnection>> {
+        self.0.initial_keys(version, connection_id)
+    }
+
+    fn accept(&self, version: Version, transport_parameters: &[u8]) -> io::Result<QuicConnection> {
+        self.0.accept(version, transport_parameters)
+    }
+}
+
+#[test]
+fn providers_without_retry_tags_are_unsupported() {
+    let party = Party::new();
+    let connector = Earlier(party.connector());
+    let acceptor = Earlier(party.acceptor());
+    connector.initial_keys(Version::V1, &CONNECTION_ID).unwrap();
+    connector.connect("localhost", Version::V1, b"").unwrap();
+    acceptor.initial_keys(Version::V1, &CONNECTION_ID).unwrap();
+    acceptor.accept(Version::V1, b"").unwrap();
+
+    for error in [
+        connector
+            .retry_integrity_tag(Version::V1, &[0])
+            .unwrap_err(),
+        acceptor.retry_integrity_tag(Version::V2, &[0]).unwrap_err(),
+    ] {
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(
+            error.to_string(),
+            "the QUIC provider computes no Retry integrity tags"
+        );
+    }
+}
+
 /// One endpoint of an in-memory handshake: its session, the level it writes at, and the keys it has moved to.
 struct Endpoint {
     session: QuicConnection,
@@ -572,6 +693,10 @@ fn providers_that_quic_cannot_use_are_refused() {
         .connect("localhost", Version::V1, b"")
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    let error = connector
+        .retry_integrity_tag(Version::V1, &[0])
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
 
     let acceptor = Acceptor::from_rustls(Arc::new(server(&[&TLS12])));
     let error = acceptor
@@ -580,6 +705,8 @@ fn providers_that_quic_cannot_use_are_refused() {
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     let error = acceptor.accept(Version::V1, b"").unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    let error = acceptor.retry_integrity_tag(Version::V1, &[0]).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
 
     let mut early = server(&[&TLS13]);
     early.max_early_data_size = 16 * 1024;
@@ -587,6 +714,8 @@ fn providers_that_quic_cannot_use_are_refused() {
     let error = early.initial_keys(Version::V1, &CONNECTION_ID).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     let error = early.accept(Version::V1, b"").unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    let error = early.retry_integrity_tag(Version::V1, &[0]).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
 }
 

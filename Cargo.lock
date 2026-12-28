@@ -262,6 +262,7 @@ checksum = "029955f4d9aaab2cddb9d338ff89e1e28526dbefea61837c1326dccaa36e57fb"
 name = "base-endpoint"
 version = "0.8.0"
 dependencies = [
+ "aws-lc-rs",
  "base-scheduler",
  "base-scheduler-native",
  "base-scheduler-tokio",
