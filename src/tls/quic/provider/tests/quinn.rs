@@ -4,8 +4,8 @@
 //! Handshakes between the default provider and quinn's TLS sessions, whose keys protect packets that the other side opens.
 
 use super::{
-    CONNECTION_ID, Endpoint, LONG_HEADER, NUMBER_OFFSET, Party, Peer, QuicConnection, SHORT_HEADER,
-    SHORT_NUMBER_OFFSET, exchange, hex, protect, unprotect,
+    CONNECTION_ID, Endpoint, LONG_HEADER, LONG_NUMBER_OFFSET, NUMBER_OFFSET, Party, Peer,
+    QuicConnection, SHORT_HEADER, SHORT_NUMBER_OFFSET, exchange, hex, protect, unprotect,
 };
 use crate::tls::{
     TlsAlpn, TlsSession,
@@ -183,7 +183,7 @@ fn interoperate(ours: &SessionKeys<QuicConnection>, theirs: &Keys, header: (&str
 const INITIAL: (&str, usize) = ("c1000000010008f067a5502a4262b50040750001", NUMBER_OFFSET);
 
 /// A Handshake packet's long header.
-const HANDSHAKE: (&str, usize) = (LONG_HEADER, NUMBER_OFFSET);
+const HANDSHAKE: (&str, usize) = (LONG_HEADER, LONG_NUMBER_OFFSET);
 
 /// A 1-RTT packet's short header, with the key phase bit set.
 const ONE_RTT: (&str, usize) = (SHORT_HEADER, SHORT_NUMBER_OFFSET);

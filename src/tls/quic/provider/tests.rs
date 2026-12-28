@@ -283,9 +283,11 @@ fn handshake(party: &Party) -> (Endpoint, Endpoint) {
     (client, server)
 }
 
-/// Whether what `sender` seals and protects, `receiver` opens.
-/// A Handshake packet's long header, with a 2-byte packet number at [`NUMBER_OFFSET`].
-const LONG_HEADER: &str = "e1000000010008f067a5502a4262b50040750001";
+/// A Handshake packet's long header, which has no token, with a 2-byte packet number at [`LONG_NUMBER_OFFSET`].
+const LONG_HEADER: &str = "e1000000010008f067a5502a4262b540750001";
+
+/// Where the packet number starts in [`LONG_HEADER`].
+const LONG_NUMBER_OFFSET: usize = 17;
 
 /// A 1-RTT packet's short header, with the key phase bit set and a 2-byte packet number after an 8-byte identifier.
 const SHORT_HEADER: &str = "458394c8f03e5157080001";
@@ -353,7 +355,7 @@ fn a_handshake_completes_with_keys_that_interoperate() {
             sender.handshake.as_ref().unwrap(),
             receiver.handshake.as_ref().unwrap(),
             LONG_HEADER,
-            NUMBER_OFFSET,
+            LONG_NUMBER_OFFSET,
         );
         interoperate(
             sender.one_rtt.as_ref().unwrap(),
