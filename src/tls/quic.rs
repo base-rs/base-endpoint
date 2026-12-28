@@ -3,7 +3,7 @@
 
 //! TLS for QUIC ([RFC 9001](https://www.rfc-editor.org/rfc/rfc9001.html)): a handshake that carries its messages in QUIC's CRYPTO frames rather than in TLS records, and the packet and header protection keys it yields.
 //!
-//! A QUIC transport drives a [`QuicSession`] from a [`QuicConnect`] or [`QuicAccept`] provider: it passes received handshake data to [`read_handshake`](QuicSession::read_handshake), then, each time, sends what [`write_handshake`](QuicSession::write_handshake) produces ([RFC 9001 §4.1.3](https://www.rfc-editor.org/rfc/rfc9001.html#section-4.1.3)), and moves to the next encryption level on each [`KeyChange`]. Initial keys come from the provider, before any session exists, since a server must read a client's first packet to decide whether to accept it.
+//! A QUIC transport drives a [`QuicSession`] from a [`QuicConnect`] or [`QuicAccept`] provider: it passes received handshake data to [`read_handshake`](QuicSession::read_handshake), then, each time, sends what [`write_handshake`](QuicSession::write_handshake) produces ([RFC 9001 §4.1.3](https://www.rfc-editor.org/rfc/rfc9001.html#section-4.1.3)), and moves to the next encryption level on each [`KeyChange`]. Initial keys come from the provider, before any session exists, since a server must read a client's first packet to decide whether to accept it; so do the integrity tags of Retry packets, which a server writes before any session exists and a client verifies.
 //!
 //! The keys are the provider's own types, [`QuicSession::PacketKey`] and [`QuicSession::HeaderKey`], so a transport generic over the provider calls them directly, without dynamic dispatch of its own. They seal and open in place, where the packet is assembled or was received; [`PacketKey::seal`] also seals from a separate source, which a provider that can encrypt while copying may implement without the copy that its default makes.
 //!
@@ -206,6 +206,30 @@ pub trait QuicConnect: Send + Sync {
         version: Version,
         transport_parameters: &[u8],
     ) -> io::Result<Self::Session>;
+
+    /// The Retry Integrity Tag of a Retry packet of `version` ([RFC 9001 §5.8](https://www.rfc-editor.org/rfc/rfc9001.html#section-5.8), [RFC 9369 §3.3.3](https://www.rfc-editor.org/rfc/rfc9369.html#section-3.3.3)), which a client computes to verify a Retry it received.
+    ///
+    /// `pseudo_packet` is the Retry Pseudo-Packet: one byte giving the size of the original destination connection ID, the destination identifier of the client's Initial that the Retry answers; that identifier; then the Retry packet without its tag. The tag is AES-128-GCM's, under the version's fixed key and nonce, of an empty plaintext with `pseudo_packet` as associated data. A client accepts the Retry only if the tag equals the packet's last [`TAG_SIZE`] bytes, and compares them in constant time, so that the comparison's duration tells nothing to an attacker who forges Retry packets without seeing the client's Initial.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` if the provider cannot run QUIC, as for [`initial_keys`](Self::initial_keys), or computes no Retry tags, as the default does, so that providers written before this method keep compiling. The source's type is unspecified.
+    fn retry_integrity_tag(
+        &self,
+        version: Version,
+        pseudo_packet: &[u8],
+    ) -> io::Result<[u8; TAG_SIZE]> {
+        let _ = (version, pseudo_packet);
+        Err(no_retry_tags())
+    }
+}
+
+/// The error of the default [`retry_integrity_tag`](QuicConnect::retry_integrity_tag) methods.
+fn no_retry_tags() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "the QUIC provider computes no Retry integrity tags",
+    )
 }
 
 /// A QUIC server's TLS provider.
@@ -230,6 +254,20 @@ pub trait QuicAccept: Send + Sync {
     ///
     /// `Unsupported` if the provider cannot run QUIC, as for [`initial_keys`](Self::initial_keys). The source's type is unspecified.
     fn accept(&self, version: Version, transport_parameters: &[u8]) -> io::Result<Self::Session>;
+
+    /// The Retry Integrity Tag of a Retry packet of `version`, which a server appends to each Retry it sends, computed from `pseudo_packet` as for [`QuicConnect::retry_integrity_tag`]. A server that leaves 21 bytes before the Retry packet it assembles, room for the size and the largest identifier, 20 bytes, can write them there and pass the pseudo-packet without copying.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` if the provider cannot run QUIC, as for [`initial_keys`](Self::initial_keys), or computes no Retry tags, as the default does, so that providers written before this method keep compiling. The source's type is unspecified.
+    fn retry_integrity_tag(
+        &self,
+        version: Version,
+        pseudo_packet: &[u8],
+    ) -> io::Result<[u8; TAG_SIZE]> {
+        let _ = (version, pseudo_packet);
+        Err(no_retry_tags())
+    }
 }
 
 /// A packet that could not be sealed or opened. It carries nothing, so that dropping an unauthentic packet costs no more than the AEAD.

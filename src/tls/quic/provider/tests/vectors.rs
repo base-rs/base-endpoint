@@ -118,3 +118,13 @@ pub const SERVER_PACKET_2: &str = "
     f9af6e16886c61bfc703106fbaf3cb4cfa52382dd16a393e42757507698075b2
     c984c707f0a0812d8cd5a6881eaf21ceda98f4bd23f6fe1a3e2c43edd9ce7ca8
     4bed8521e2e140";
+
+/// The Retry packet a server might send in response to the client's Initial, ending with its 16-byte Retry Integrity Tag (RFC 9001 Appendix A.4).
+pub const RETRY_PACKET_1: &str = "
+    ff000000010008f067a5502a4262b5746f6b656e04a265ba2eff4d829058fb3f
+    0f2496ba";
+
+/// The Retry packet a server might send in response to the client's Initial, ending with its 16-byte Retry Integrity Tag (RFC 9369 Appendix A.4).
+pub const RETRY_PACKET_2: &str = "
+    cf6b3343cf0008f067a5502a4262b5746f6b656ec8646ce8bfe33952d9555436
+    65dcc7b6";

@@ -16,6 +16,8 @@ rustls-pki-types = { version = "1.16.0", features = ["std"] }
 zeroize = "1.8.2"
 # 0.23.48 or later, where aws-lc-rs puts the X25519MLKEM768 key exchange first without another feature. Name no other crypto provider feature of rustls, here or in development dependencies: with two in one build, rustls's `ClientConfig::builder` and `ServerConfig::builder` panic. The workspace's task tooling still turns on `ring` in workspace builds; see design/tls-crypto-provider.md.
 rustls = { version = "0.23.49", default-features = false, features = ["std", "aws_lc_rs", "tls12"], optional = true }
+# The same aws-lc-rs that rustls's `aws_lc_rs` feature builds, for QUIC Retry integrity tags, whose fixed 16-byte key rustls's stable interface cannot give its AEADs; see design/quic-tls.md.
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"], optional = true }
 rustls-native-certs = { version = "0.8.5", optional = true }
 event-listener = { version = "5.4.2", optional = true }
 futures-util = { version = "0.3.31", default-features = false, features = ["alloc", "async-await"], optional = true }
@@ -31,7 +33,7 @@ tokio = { version = "1.53.3", features = ["rt", "net", "time"] }
 
 [features]
 # The default TLS provider, configured without naming its implementation.
-tls = ["dep:rustls", "dep:rustls-native-certs", "dep:event-listener", "dep:futures-util"]
+tls = ["dep:rustls", "dep:aws-lc-rs", "dep:rustls-native-certs", "dep:event-listener", "dep:futures-util"]
 # Also expose the implementation's rustls types. Rustls's own features stay on its dependency line: naming them here as `rustls/...` would turn this feature on whenever `tls` is.
 rustls = ["tls"]
 
