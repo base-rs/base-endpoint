@@ -32,11 +32,11 @@ impl PacketKey for QuicPacketKey {
         }
         let size = payload.len().checked_sub(TAG_SIZE).ok_or(CryptoError)?;
         let (plaintext, tag) = payload.split_at_mut(size);
-        // rustls refuses only plaintexts longer than its AEAD can seal, gigabytes for each that QUIC uses.
+        // QUIC's AEADs seal plaintexts of up to gigabytes (RFC 9001 §6.6, RFC 5116), so a conforming key never refuses one within the limit; a loud failure from a defective provider is better than silently dropping every packet sent.
         let sealed = self
             .0
             .encrypt_in_place(packet_number, header, plaintext)
-            .expect("QUIC's AEADs seal any payload a UDP datagram carries");
+            .expect("QUIC's AEADs seal any payload within the limit");
         tag.copy_from_slice(sealed.as_ref());
         Ok(())
     }
@@ -74,7 +74,7 @@ impl HeaderKey for QuicHeaderKey {
         let mut packet_number = [0; 4];
         self.0
             .encrypt_in_place(sample, &mut first, &mut packet_number)
-            .expect("rustls's header keys take samples of 16 bytes and packet numbers of 4");
+            .expect("RFC 9001 §5.4 fixes a 16-byte sample for every header protection algorithm, and four packet number bytes is the most");
         let [a, b, c, d] = packet_number;
         [first ^ FIRST, a, b, c, d]
     }
@@ -115,10 +115,6 @@ fn version(version: Version) -> quic::Version {
 
 fn unsupported(error: ::rustls::Error) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, error)
-}
-
-fn invalid_input(error: ::rustls::Error) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, error)
 }
 
 /// The default provider's QUIC handshake.
@@ -244,7 +240,7 @@ impl QuicConnect for Connector {
             name,
             transport_parameters.to_vec(),
         )
-        .map_err(invalid_input)?;
+        .map_err(unsupported)?;
         Ok(QuicConnection::new(connection.into()))
     }
 }
@@ -271,7 +267,7 @@ impl QuicAccept for Acceptor {
             self::version(version),
             transport_parameters.to_vec(),
         )
-        .map_err(invalid_input)?;
+        .map_err(unsupported)?;
         Ok(QuicConnection::new(connection.into()))
     }
 }

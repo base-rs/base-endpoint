@@ -4,8 +4,8 @@
 //! Handshakes between the default provider and quinn's TLS sessions, whose keys protect packets that the other side opens.
 
 use super::{
-    CONNECTION_ID, Endpoint, NUMBER_OFFSET, Party, Peer, QuicConnection, exchange, hex, protect,
-    unprotect,
+    CONNECTION_ID, Endpoint, LONG_HEADER, NUMBER_OFFSET, Party, Peer, QuicConnection, SHORT_HEADER,
+    SHORT_NUMBER_OFFSET, exchange, hex, protect, unprotect,
 };
 use crate::tls::{
     TlsAlpn, TlsSession,
@@ -80,13 +80,12 @@ impl Peer for Quinn {
         }
     }
 
-    fn read(&mut self, flights: Vec<(Level, Vec<u8>)>) -> io::Result<()> {
-        for (_, data) in flights {
-            self.session
-                .read_handshake(&data)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
-        }
-        Ok(())
+    /// quinn's session tracks the level itself.
+    fn read(&mut self, _: Level, data: &[u8]) -> io::Result<()> {
+        self.session
+            .read_handshake(data)
+            .map(|_| ())
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))
     }
 }
 
@@ -131,11 +130,16 @@ fn empty_parameters(side: Side) -> TransportParameters {
 }
 
 /// Whether a packet this provider protects with `ours`, quinn opens with `theirs`.
-fn quinn_opens(ours: &SessionKeys<QuicConnection>, theirs: &Keys, packet_number: u64) {
-    let header = hex("c1000000010008f067a5502a4262b50040750001");
+fn quinn_opens(
+    ours: &SessionKeys<QuicConnection>,
+    theirs: &Keys,
+    (header, number_offset): (&str, usize),
+    packet_number: u64,
+) {
+    let header = hex(header);
     let frames = vec![0x01; 64];
     let mut packet = protect(ours, packet_number, &header, &frames);
-    theirs.header.remote.decrypt(NUMBER_OFFSET, &mut packet);
+    theirs.header.remote.decrypt(number_offset, &mut packet);
     let mut payload = BytesMut::from(&packet[header.len()..]);
     theirs
         .packet
@@ -147,25 +151,42 @@ fn quinn_opens(ours: &SessionKeys<QuicConnection>, theirs: &Keys, packet_number:
 }
 
 /// Whether a packet quinn protects with `theirs`, this provider opens with `ours`.
-fn quinn_protects(theirs: &Keys, ours: &SessionKeys<QuicConnection>, packet_number: u64) {
-    let header = hex("c1000000010008f067a5502a4262b50040750001");
+fn quinn_protects(
+    theirs: &Keys,
+    ours: &SessionKeys<QuicConnection>,
+    (header, number_offset): (&str, usize),
+    packet_number: u64,
+) {
+    let header = hex(header);
     let frames = vec![0x02; 64];
     let mut packet = [&header[..], &frames, &[0; TAG_SIZE]].concat();
     theirs
         .packet
         .local
         .encrypt(packet_number, &mut packet, header.len());
-    theirs.header.local.encrypt(NUMBER_OFFSET, &mut packet);
+    theirs.header.local.encrypt(number_offset, &mut packet);
     assert_eq!(
-        unprotect(ours, packet_number, NUMBER_OFFSET, packet).unwrap(),
+        unprotect(ours, packet_number, number_offset, packet).unwrap(),
         (header, frames)
     );
 }
 
-fn interoperate(ours: &SessionKeys<QuicConnection>, theirs: &Keys) {
-    quinn_opens(ours, theirs, 1);
-    quinn_protects(theirs, ours, 2);
+/// Whether packets with `header` interoperate in both directions, over enough packet numbers that the masks vary.
+fn interoperate(ours: &SessionKeys<QuicConnection>, theirs: &Keys, header: (&str, usize)) {
+    for packet_number in 1..=16 {
+        quinn_opens(ours, theirs, header, packet_number);
+        quinn_protects(theirs, ours, header, packet_number);
+    }
 }
+
+/// An Initial packet's long header.
+const INITIAL: (&str, usize) = ("c1000000010008f067a5502a4262b50040750001", NUMBER_OFFSET);
+
+/// A Handshake packet's long header.
+const HANDSHAKE: (&str, usize) = (LONG_HEADER, NUMBER_OFFSET);
+
+/// A 1-RTT packet's short header, with the key phase bit set.
+const ONE_RTT: (&str, usize) = (SHORT_HEADER, SHORT_NUMBER_OFFSET);
 
 #[test]
 fn a_client_completes_a_handshake_with_a_quinn_server() {
@@ -176,7 +197,7 @@ fn a_client_completes_a_handshake_with_a_quinn_server() {
     let quinn_initial = server_config
         .initial_keys(VERSION_1, &ConnectionId::new(&CONNECTION_ID))
         .unwrap();
-    interoperate(&initial, &quinn_initial);
+    interoperate(&initial, &quinn_initial, INITIAL);
 
     let mut client = Endpoint::new(
         connector
@@ -194,12 +215,14 @@ fn a_client_completes_a_handshake_with_a_quinn_server() {
     interoperate(
         client.handshake.as_ref().unwrap(),
         server.handshake.as_ref().unwrap(),
+        HANDSHAKE,
     );
     interoperate(
         client.one_rtt.as_ref().unwrap(),
         server.one_rtt.as_ref().unwrap(),
+        ONE_RTT,
     );
-    // Key updates stay in step with quinn's.
+    // Key updates stay in step with quinn's, in both directions.
     for packet_number in 3..5 {
         let ours = client.session.next_packet_keys().unwrap();
         let theirs = server.session.next_1rtt_keys().unwrap();
@@ -214,6 +237,18 @@ fn a_client_completes_a_handshake_with_a_quinn_server() {
             .decrypt(packet_number, &header, &mut received)
             .unwrap();
         assert_eq!(&received[..], &[0x03; 32]);
+
+        let mut packet = [&header[..], &[0x04; 32], &[0; TAG_SIZE]].concat();
+        theirs
+            .local
+            .encrypt(packet_number, &mut packet, header.len());
+        let (header, payload) = packet.split_at_mut(header.len());
+        assert_eq!(
+            ours.remote
+                .open_in_place(packet_number, header, payload)
+                .unwrap(),
+            &[0x04; 32]
+        );
     }
 }
 
@@ -230,7 +265,7 @@ fn a_server_completes_a_handshake_with_a_quinn_client() {
         .session
         .initial_keys(&ConnectionId::new(&CONNECTION_ID), Side::Client);
     let initial = acceptor.initial_keys(Version::V1, &CONNECTION_ID).unwrap();
-    interoperate(&initial, &quinn_initial);
+    interoperate(&initial, &quinn_initial, INITIAL);
 
     let mut server = Endpoint::new(acceptor.accept(Version::V1, b"").unwrap());
     exchange(&mut client, &mut server).unwrap();
@@ -242,9 +277,11 @@ fn a_server_completes_a_handshake_with_a_quinn_client() {
     interoperate(
         server.handshake.as_ref().unwrap(),
         client.handshake.as_ref().unwrap(),
+        HANDSHAKE,
     );
     interoperate(
         server.one_rtt.as_ref().unwrap(),
         client.one_rtt.as_ref().unwrap(),
+        ONE_RTT,
     );
 }

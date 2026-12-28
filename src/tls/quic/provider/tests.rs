@@ -5,7 +5,7 @@ use super::super::{
     CryptoError, HeaderKey, KeyChange, Level, PAYLOAD_SIZE_LIMIT, PacketKey, QuicAccept,
     QuicConnect, QuicSession, SAMPLE_SIZE, SessionKeys, TAG_SIZE, Version,
 };
-use super::{QuicConnection, QuicPacketKey};
+use super::{QuicConnection, QuicHeaderKey, QuicPacketKey};
 use crate::tls::{Acceptor, Configuration, Connector, Identity, TlsAlpn, TlsSession, TrustStore};
 use rustls_pki_types::pem::PemObject;
 use std::io;
@@ -59,6 +59,11 @@ impl Party {
     }
 }
 
+/// The bits of the first octet that header protection masks: four in a long header, five in a short one (RFC 9001 §5.4.1).
+fn first_octet_bits(first: u8) -> u8 {
+    if first & 0x80 != 0 { 0x0f } else { 0x1f }
+}
+
 /// Protects a packet whose header ends with its packet number, as RFC 9001 §5.3 and §5.4 do.
 fn protect(
     keys: &SessionKeys<QuicConnection>,
@@ -77,7 +82,8 @@ fn protect(
     let sample_offset = header.len() - number_size + 4;
     let sample: [u8; SAMPLE_SIZE] = packet[sample_offset..][..SAMPLE_SIZE].try_into().unwrap();
     let mask = keys.local.header.mask(&sample);
-    packet[0] ^= mask[0] & 0x0f;
+    assert_eq!(mask[0] & 0xe0, 0);
+    packet[0] ^= mask[0] & first_octet_bits(packet[0]);
     for (byte, mask) in packet[header.len() - number_size..header.len()]
         .iter_mut()
         .zip(&mask[1..])
@@ -87,7 +93,7 @@ fn protect(
     packet
 }
 
-/// Removes the protection from a long-header packet whose packet number starts at `number_offset`, returning its header and frames.
+/// Removes the protection from a packet whose packet number starts at `number_offset`, returning its header and frames.
 fn unprotect(
     keys: &SessionKeys<QuicConnection>,
     packet_number: u64,
@@ -98,7 +104,7 @@ fn unprotect(
         .try_into()
         .unwrap();
     let mask = keys.remote.header.mask(&sample);
-    packet[0] ^= mask[0] & 0x0f;
+    packet[0] ^= mask[0] & first_octet_bits(packet[0]);
     let header_size = number_offset + usize::from(packet[0] & 0x03) + 1;
     for (byte, mask) in packet[number_offset..header_size]
         .iter_mut()
@@ -178,6 +184,8 @@ struct Endpoint {
     level: Level,
     handshake: Option<SessionKeys<QuicConnection>>,
     one_rtt: Option<SessionKeys<QuicConnection>>,
+    /// The level and first message type of each flight sent.
+    sent: Vec<(Level, u8)>,
 }
 
 impl Endpoint {
@@ -187,6 +195,7 @@ impl Endpoint {
             level: Level::Initial,
             handshake: None,
             one_rtt: None,
+            sent: Vec::new(),
         }
     }
 }
@@ -196,8 +205,21 @@ trait Peer {
     /// Everything the session has to send, by level.
     fn write(&mut self) -> Vec<(Level, Vec<u8>)>;
 
-    /// Takes what the other side sent.
-    fn read(&mut self, flights: Vec<(Level, Vec<u8>)>) -> io::Result<()>;
+    /// Takes one flight the other side sent.
+    fn read(&mut self, level: Level, data: &[u8]) -> io::Result<()>;
+}
+
+/// Gives `receiver` each flight, collecting what it writes after each, as RFC 9001 §4.1.3 asks.
+fn deliver(
+    receiver: &mut impl Peer,
+    flights: Vec<(Level, Vec<u8>)>,
+) -> io::Result<Vec<(Level, Vec<u8>)>> {
+    let mut replies = Vec::new();
+    for (level, data) in flights {
+        receiver.read(level, &data)?;
+        replies.extend(receiver.write());
+    }
+    Ok(replies)
 }
 
 impl Peer for Endpoint {
@@ -208,6 +230,7 @@ impl Peer for Endpoint {
             let change = self.session.write_handshake(&mut data);
             let wrote = !data.is_empty();
             if wrote {
+                self.sent.push((self.level, data[0]));
                 flights.push((self.level, data));
             }
             match change {
@@ -225,25 +248,23 @@ impl Peer for Endpoint {
         }
     }
 
-    fn read(&mut self, flights: Vec<(Level, Vec<u8>)>) -> io::Result<()> {
-        for (level, data) in flights {
-            self.session.read_handshake(level, &data)?;
-        }
-        Ok(())
+    fn read(&mut self, level: Level, data: &[u8]) -> io::Result<()> {
+        self.session.read_handshake(level, data)
     }
 }
 
 /// Exchanges handshake data until neither endpoint has more to send, or one fails.
 fn exchange(client: &mut impl Peer, server: &mut impl Peer) -> io::Result<()> {
+    let mut flights = client.write();
     for _ in 0..8 {
-        let flights = client.write();
-        let sent = !flights.is_empty();
-        server.read(flights)?;
-        let flights = server.write();
-        if !sent && flights.is_empty() {
+        if flights.is_empty() {
             return Ok(());
         }
-        client.read(flights)?;
+        flights = deliver(server, flights)?;
+        if flights.is_empty() {
+            return Ok(());
+        }
+        flights = deliver(client, flights)?;
     }
     panic!("the handshake did not settle");
 }
@@ -263,14 +284,31 @@ fn handshake(party: &Party) -> (Endpoint, Endpoint) {
 }
 
 /// Whether what `sender` seals and protects, `receiver` opens.
-fn interoperate(sender: &SessionKeys<QuicConnection>, receiver: &SessionKeys<QuicConnection>) {
-    let header = hex("c1000000010008f067a5502a4262b50040750001");
+/// A Handshake packet's long header, with a 2-byte packet number at [`NUMBER_OFFSET`].
+const LONG_HEADER: &str = "e1000000010008f067a5502a4262b50040750001";
+
+/// A 1-RTT packet's short header, with the key phase bit set and a 2-byte packet number after an 8-byte identifier.
+const SHORT_HEADER: &str = "458394c8f03e5157080001";
+
+/// Where the packet number starts in [`SHORT_HEADER`].
+const SHORT_NUMBER_OFFSET: usize = 9;
+
+/// Whether what `sender` seals and protects with `header`, `receiver` opens.
+fn interoperate(
+    sender: &SessionKeys<QuicConnection>,
+    receiver: &SessionKeys<QuicConnection>,
+    header: &str,
+    number_offset: usize,
+) {
+    let header = hex(header);
     let frames = vec![0x01; 64];
-    let packet = protect(sender, 1, &header, &frames);
-    assert_eq!(
-        unprotect(receiver, 1, NUMBER_OFFSET, packet).unwrap(),
-        (header, frames)
-    );
+    for packet_number in 1..=16 {
+        let packet = protect(sender, packet_number, &header, &frames);
+        assert_eq!(
+            unprotect(receiver, packet_number, number_offset, packet).unwrap(),
+            (header.clone(), frames.clone())
+        );
+    }
 }
 
 #[test]
@@ -299,14 +337,29 @@ fn a_handshake_completes_with_keys_that_interoperate() {
     );
     assert_eq!(server.session.peer_certificates().len(), 0);
 
+    // Each flight is written at the level it belongs to: the client's Finished (20) at Handshake, and the server's session ticket (4) at 1-RTT.
+    assert_eq!(client.sent, [(Level::Initial, 1), (Level::Handshake, 20)]);
+    assert_eq!(
+        server.sent,
+        [
+            (Level::Initial, 2),
+            (Level::Handshake, 8),
+            (Level::OneRtt, 4)
+        ]
+    );
+
     for (sender, receiver) in [(&client, &server), (&server, &client)] {
         interoperate(
             sender.handshake.as_ref().unwrap(),
             receiver.handshake.as_ref().unwrap(),
+            LONG_HEADER,
+            NUMBER_OFFSET,
         );
         interoperate(
             sender.one_rtt.as_ref().unwrap(),
             receiver.one_rtt.as_ref().unwrap(),
+            SHORT_HEADER,
+            SHORT_NUMBER_OFFSET,
         );
     }
 
@@ -516,7 +569,7 @@ fn providers_that_quic_cannot_use_are_refused() {
     let error = connector
         .connect("localhost", Version::V1, b"")
         .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
 
     let acceptor = Acceptor::from_rustls(Arc::new(server(&[&TLS12])));
     let error = acceptor
@@ -524,12 +577,143 @@ fn providers_that_quic_cannot_use_are_refused() {
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     let error = acceptor.accept(Version::V1, b"").unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
 
     let mut early = server(&[&TLS13]);
     early.max_early_data_size = 16 * 1024;
-    let error = Acceptor::from_rustls(Arc::new(early))
-        .accept(Version::V1, b"")
-        .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    let early = Acceptor::from_rustls(Arc::new(early));
+    let error = early.initial_keys(Version::V1, &CONNECTION_ID).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    let error = early.accept(Version::V1, b"").unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+}
+
+/// A message split across two levels fails the handshake with `unexpected_message` (10): the server's hello between Initial and Handshake, and its session ticket between Handshake and 1-RTT.
+#[test]
+fn a_message_spanning_a_change_of_level_fails() {
+    let party = Party::new();
+    let start = || {
+        let connector = party.connector();
+        let client = Endpoint::new(connector.connect("localhost", Version::V1, b"").unwrap());
+        let server = Endpoint::new(party.acceptor().accept(Version::V1, b"").unwrap());
+        (client, server)
+    };
+    let split = |client: &mut Endpoint, levels: [Level; 2], data: &[u8]| {
+        // Within the first message's header, so that the split is never between two messages, as the server's two session tickets would allow.
+        let (first, second) = data.split_at(3);
+        client.session.read_handshake(levels[0], first).unwrap();
+        let error = client
+            .session
+            .read_handshake(levels[1], second)
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(client.session.alert(), Some(10));
+    };
+
+    let (mut client, mut server) = start();
+    let flights = deliver(&mut server, client.write()).unwrap();
+    assert_eq!(flights[0].0, Level::Initial);
+    split(
+        &mut client,
+        [Level::Initial, Level::Handshake],
+        &flights[0].1,
+    );
+
+    let (mut client, mut server) = start();
+    let flights = deliver(&mut server, client.write()).unwrap();
+    let flights = deliver(&mut client, flights).unwrap();
+    let flights = deliver(&mut server, flights).unwrap();
+    assert_eq!(flights.len(), 1);
+    assert_eq!(flights[0].0, Level::OneRtt);
+    split(
+        &mut client,
+        [Level::Handshake, Level::OneRtt],
+        &flights[0].1,
+    );
+}
+
+/// RFC 9001 Appendix A.5: a short-header packet under ChaCha20-Poly1305, with a 3-byte packet number.
+#[test]
+fn a_chacha20_short_header_packet_matches_rfc_9001() {
+    use ::rustls::crypto::{
+        aws_lc_rs::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+        cipher::{AeadKey, Iv},
+    };
+
+    let algorithm = TLS13_CHACHA20_POLY1305_SHA256
+        .tls13()
+        .unwrap()
+        .quic
+        .unwrap();
+    let key: [u8; 32] = hex("c6d98ff3441c3fe1b2182094f69caa2ed4b716b65488960a7a984979fb23e1c8")
+        .try_into()
+        .unwrap();
+    let iv = hex("e0459b3474bdd0e44a41c144");
+    let header_key: [u8; 32] =
+        hex("25a282b9e82f06f21f488917a4fc8f1b73573685608597d0efcb076b0ab7a7a4")
+            .try_into()
+            .unwrap();
+    let directional = || super::super::DirectionalKeys {
+        packet: QuicPacketKey(algorithm.packet_key(AeadKey::from(key), Iv::copy(&iv))),
+        header: QuicHeaderKey(algorithm.header_protection_key(AeadKey::from(header_key))),
+    };
+    let keys = super::super::Keys {
+        local: directional(),
+        remote: directional(),
+    };
+    let packet = protect(&keys, 654_360_564, &hex("4200bff4"), &[0x01]);
+    assert_eq!(packet, hex("4cfe4189655e5cd55c41f69080575d7999c25a5bfb"));
+    assert_eq!(
+        unprotect(&keys, 654_360_564, 1, packet).unwrap(),
+        (hex("4200bff4"), vec![0x01])
+    );
+}
+
+/// The mask gives exactly the five bits rustls masks in a short header's first octet, and the four packet number bytes, for many samples, under AES and ChaCha20.
+#[test]
+fn masks_agree_with_rustls_header_protection() {
+    use ::rustls::crypto::aws_lc_rs::cipher_suite::{
+        TLS13_AES_128_GCM_SHA256, TLS13_CHACHA20_POLY1305_SHA256,
+    };
+    use ::rustls::{Side, quic};
+
+    for suite in [TLS13_AES_128_GCM_SHA256, TLS13_CHACHA20_POLY1305_SHA256] {
+        let suite = suite.tls13().unwrap();
+        let suite = quic::Suite {
+            suite,
+            quic: suite.quic.unwrap(),
+        };
+        let keys = || suite.keys(&CONNECTION_ID, Side::Client, quic::Version::V1);
+        let ours = QuicHeaderKey(keys().local.header);
+        let theirs = keys().local.header;
+        let mut seen = 0u8;
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        for index in 0..64u8 {
+            let mut sample = [0; SAMPLE_SIZE];
+            for byte in &mut sample {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                *byte = (state >> 56) as u8;
+            }
+            let mask = ours.mask(&sample);
+            assert_eq!(mask[0] & 0xe0, 0);
+            seen |= mask[0];
+            for first in [0x43 | (index & 0x1c), 0xc3 | (index & 0x0c)] {
+                let mut expected = (first, [1, 2, 3, 4]);
+                theirs
+                    .encrypt_in_place(&sample, &mut expected.0, &mut expected.1)
+                    .unwrap();
+                let mut number = [1, 2, 3, 4];
+                for (byte, mask) in number.iter_mut().zip(&mask[1..]) {
+                    *byte ^= mask;
+                }
+                assert_eq!(
+                    (first ^ (mask[0] & first_octet_bits(first)), number),
+                    expected
+                );
+            }
+        }
+        assert_eq!(seen, 0x1f, "every masked bit is set by some sample");
+    }
 }
