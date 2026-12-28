@@ -70,11 +70,10 @@ fn configs(tls12: bool) -> (Arc<ClientConfig>, Arc<ServerConfig>) {
     (Arc::new(client), Arc::new(server))
 }
 
-/// An error that reads the same whichever provider reported it.
-fn assert_names_no_implementation(error: &OperationError) {
-    for text in [error.to_string(), format!("{error:?}")] {
-        assert!(!text.contains("rustls"), "{text}");
-    }
+/// A missing close notification, reported with rustls's own message.
+fn assert_rustls_truncation(error: &OperationError) {
+    assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+    assert!(error.to_string().contains("close_notify"), "{error}");
 }
 
 fn native() -> NativeScheduler {
@@ -442,8 +441,7 @@ fn client_interoperates_with_blocking_rustls_and_reports_truncated_tls() {
                     Ok(count) => received.extend_from_slice(&buffer[..count]),
                     Err(error) => {
                         assert!(!graceful);
-                        assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
-                        assert_names_no_implementation(&error);
+                        assert_rustls_truncation(&error);
                         break;
                     }
                 }
@@ -557,7 +555,6 @@ fn invalid_names_untrusted_certificates_and_alpn_mismatch_fail_without_plaintext
             let error = client_result.expect_err("authentication should fail");
             if failure == "invalid-name" {
                 assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-                assert_names_no_implementation(&error);
             } else {
                 assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
                 let OperationError::Io(error) = error else {
@@ -1352,7 +1349,7 @@ fn duplex_input_reports_tls_truncation_after_consuming_authenticated_plaintext()
                 assert_eq!(&data, b"abc");
                 let error = reader.read_into(&mut [0], &Cancellation::never()).await.unwrap_err();
                 assert!(matches!(&error, OperationError::Io(error) if error.kind() == std::io::ErrorKind::UnexpectedEof));
-                assert_names_no_implementation(&error);
+                assert_rustls_truncation(&error);
                 Err::<(), OperationError>(std::io::Error::other("expected truncation").into())
             }).await.unwrap_err();
         }).await.unwrap();

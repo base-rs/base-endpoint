@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-use super::{Connection, plaintext_error};
+use super::Connection;
 use crate::{
     stream::{ReadableStream, WritableStream},
     tls::TlsDuplex,
@@ -338,7 +338,7 @@ impl Shared {
             }
             Err(error) => match failed_read(error) {
                 None => state.failure.as_ref().map(|failure| Err(failure.error())),
-                Some(error) => Some(Err(plaintext_error(error).into())),
+                Some(error) => Some(Err(error.into())),
             },
         }
     }
