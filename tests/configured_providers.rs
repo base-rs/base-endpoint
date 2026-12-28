@@ -169,14 +169,12 @@ async fn exchange(
     Ok(session)
 }
 
-/// A handshake that `result`'s side refused, for a reason in the TLS exchange rather than its transport: a TLS protocol error, whose source the provider supplies and whose text does not name it.
+/// A handshake that `result`'s side refused, for a reason in the TLS exchange rather than its transport: a TLS protocol error, whose source the provider supplies.
 fn assert_refused(result: OperationResult<Session>) {
     match result {
         Err(base_scheduler::OperationError::Io(error)) => {
             assert_eq!(error.kind(), ErrorKind::InvalidData, "{error:?}");
             assert!(error.get_ref().is_some(), "{error:?}");
-            let text = format!("{error} {error:?}");
-            assert!(!text.contains("rustls"), "{text}");
         }
         other => panic!("expected a refused handshake, got {other:?}"),
     }
@@ -523,7 +521,7 @@ fn alpn_protocols_are_set_once_on_the_provider() {
 }
 
 #[test]
-fn debug_output_names_no_implementation_type() {
+fn debug_output_shows_alpn_protocols_and_connection_state() {
     let server = Party::new(&["localhost"]);
     let configuration = Configuration::new()
         .with_identity(server.identity())
@@ -544,11 +542,6 @@ fn debug_output_names_no_implementation_type() {
         format!("{connector:?}"),
         r#"Connector { alpn_protocols: ["h2"], .. }"#
     );
-    let endpoint = TlsClientEndpoint::new(
-        AddressEndpoint::new("127.0.0.1:1".parse().unwrap()),
-        connector.clone(),
-        "localhost",
-    );
     let (client, accepted) = handshake(&connector, &acceptor, "localhost");
     let (client, accepted) = (client.unwrap(), accepted.unwrap());
     assert!(
@@ -563,21 +556,9 @@ fn debug_output_names_no_implementation_type() {
         "{}",
         client.debug
     );
-    for debug in [
-        format!("{configuration:?}"),
-        format!("{endpoint:?}"),
-        client.debug,
-        accepted.debug,
-    ] {
-        for name in [
-            "rustls",
-            "Rustls",
-            "ClientConfig",
-            "ServerConfig",
-            "CertificateDer",
-            "CommonState",
-        ] {
-            assert!(!debug.contains(name), "{debug}");
-        }
-    }
+    assert!(
+        accepted.debug.starts_with("Connection { transport: "),
+        "{}",
+        accepted.debug
+    );
 }

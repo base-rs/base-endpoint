@@ -17,20 +17,6 @@ pub(super) fn tls_error(error: ::rustls::Error) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error)
 }
 
-/// A failed plaintext read's error, with the implementation's message for a missing close notification, which names rustls and links to its manual, replaced by a neutral one.
-#[cold]
-#[inline(never)]
-pub(super) fn plaintext_error(error: io::Error) -> io::Error {
-    if error.kind() == io::ErrorKind::UnexpectedEof {
-        io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "peer closed the connection without sending a TLS close notification",
-        )
-    } else {
-        error
-    }
-}
-
 // Complete a handshake on `socket`, closing it when `state` could not be created or the handshake fails.
 pub(super) async fn establish<S>(
     scheduler: &S,
@@ -180,7 +166,7 @@ impl<C> Connection<C> {
                         self.receive(&mut reader, cancellation).await?;
                     }
                     Ok(_) => return Ok(()),
-                    Err(error) => return Err(plaintext_error(error).into()),
+                    Err(error) => return Err(error.into()),
                 }
             }
         }
