@@ -1,14 +1,15 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-#![cfg(feature = "rustls")]
+#![cfg(all(feature = "rustls", any(feature = "aws-lc-rs", feature = "ring")))]
 
 // The process-wide crypto provider is global, so this test has a process of its own.
 
 use base_endpoint::tls::{
-    Acceptor, Configuration, Connector, Identity, Verification,
-    rustls::crypto::{CryptoProvider, aws_lc_rs},
+    Acceptor, Configuration, Connector, Identity, Verification, rustls::crypto::CryptoProvider,
 };
+
+mod crypto;
 
 #[test]
 fn providers_built_from_a_configuration_use_the_installed_process_default() {
@@ -28,7 +29,7 @@ fn providers_built_from_a_configuration_use_the_installed_process_default() {
     // A default that supports no protocol version makes building fail, which shows that it was used.
     CryptoProvider {
         cipher_suites: Vec::new(),
-        ..aws_lc_rs::default_provider()
+        ..crypto::provider()
     }
     .install_default()
     .unwrap();

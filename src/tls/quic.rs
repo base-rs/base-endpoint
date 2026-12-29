@@ -13,6 +13,8 @@ use super::TlsSession;
 use std::{fmt, io};
 
 #[cfg(feature = "tls")]
+mod ghash;
+#[cfg(feature = "tls")]
 mod provider;
 
 #[cfg(feature = "tls")]

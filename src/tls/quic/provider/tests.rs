@@ -658,7 +658,6 @@ fn connecting_refuses_an_invalid_server_name() {
 fn providers_that_quic_cannot_use_are_refused() {
     use ::rustls::{
         ClientConfig, RootCertStore, ServerConfig,
-        crypto::aws_lc_rs,
         pki_types::{CertificateDer, PrivatePkcs8KeyDer, pem::PemObject},
         version::{TLS12, TLS13},
     };
@@ -667,7 +666,7 @@ fn providers_that_quic_cannot_use_are_refused() {
     let party = Party::new();
     let certificate = CertificateDer::from_pem_slice(party.certificate.as_bytes()).unwrap();
     let key = PrivatePkcs8KeyDer::from_pem_slice(party.key.as_bytes()).unwrap();
-    let provider = Arc::new(aws_lc_rs::default_provider());
+    let provider = Arc::new(crate::tls::test_crypto::provider());
     let server = |versions: &[&'static ::rustls::SupportedProtocolVersion]| {
         ServerConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(versions)
@@ -766,10 +765,8 @@ fn a_message_spanning_a_change_of_level_fails() {
 /// RFC 9001 Appendix A.5: a short-header packet under ChaCha20-Poly1305, with a 3-byte packet number.
 #[test]
 fn a_chacha20_short_header_packet_matches_rfc_9001() {
-    use ::rustls::crypto::{
-        aws_lc_rs::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
-        cipher::{AeadKey, Iv},
-    };
+    use crate::tls::test_crypto::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256;
+    use ::rustls::crypto::cipher::{AeadKey, Iv};
 
     let algorithm = TLS13_CHACHA20_POLY1305_SHA256
         .tls13()
@@ -803,7 +800,7 @@ fn a_chacha20_short_header_packet_matches_rfc_9001() {
 /// The mask gives exactly the five bits rustls masks in a short header's first octet, and the four packet number bytes, for many samples, under AES and ChaCha20.
 #[test]
 fn masks_agree_with_rustls_header_protection() {
-    use ::rustls::crypto::aws_lc_rs::cipher_suite::{
+    use crate::tls::test_crypto::cipher_suite::{
         TLS13_AES_128_GCM_SHA256, TLS13_CHACHA20_POLY1305_SHA256,
     };
     use ::rustls::{Side, quic};

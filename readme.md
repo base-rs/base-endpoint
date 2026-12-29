@@ -55,7 +55,7 @@ async fn establish<S: Sync, E: ConnectEndpoint<S>>(
 }
 ```
 
-See the [API documentation](https://docs.rs/base-endpoint) for hostname resolution, composite fallback, binding, cancellation and cleanup, TLS configuration and composition, the default TLS provider behind the optional `tls` feature, and the plaintext stream contracts.
+See the [API documentation](https://docs.rs/base-endpoint) for hostname resolution, composite fallback, binding, cancellation and cleanup, TLS configuration and composition, the default TLS provider behind the optional `tls` feature, whose crypto library the application chooses with the `aws-lc-rs` or `ring` feature or installs itself, and the plaintext stream contracts.
 
 ## Releasing
 

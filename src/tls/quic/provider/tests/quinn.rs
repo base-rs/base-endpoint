@@ -23,7 +23,6 @@ use ::quinn_proto::{
 };
 use ::rustls::{
     RootCertStore,
-    crypto::aws_lc_rs,
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, pem::PemObject},
     version::TLS13,
 };
@@ -97,7 +96,7 @@ fn certificate(party: &Party) -> (CertificateDer<'static>, PrivateKeyDer<'static
 }
 
 fn provider() -> Arc<::rustls::crypto::CryptoProvider> {
-    Arc::new(aws_lc_rs::default_provider())
+    Arc::new(crate::tls::test_crypto::provider())
 }
 
 fn quinn_server(party: &Party) -> Arc<QuicServerConfig> {

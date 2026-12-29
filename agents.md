@@ -6,4 +6,4 @@ Before planning or changing behavior, discover and read applicable `design/*.md`
 
 Use `base-security-audit` when reviewing code for security issues, and record each review in `security/audit-*.md`. Use `base-security-advisory` for vulnerability reports and for findings that may warrant an advisory. Before reporting a security finding, read the relevant `// SECURITY:` comments and `design/*.md`.
 
-The private `bake/` package uses `base-project` for development and release tasks. Run `cargo bake --regenerate` after changing task dependencies. CI requires complete source-region coverage across all targets and features: run `cargo bake test:coverage --all-targets true --all-features true`.
+The private `bake/` package uses `base-project` for development and release tasks. Run `cargo bake --regenerate` after changing task dependencies. CI requires complete source-region coverage across all targets and features: run `cargo bake test:coverage --all-targets true --all-features true`. CI also requires it on aarch64, and for each crypto provider alone: `cargo bake test:coverage --package base-endpoint --features rustls --features ring`, and the same with `aws-lc-rs`.
