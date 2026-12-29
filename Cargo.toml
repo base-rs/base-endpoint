@@ -14,10 +14,8 @@ include = ["src/**", "tests/**", "design/**", "Cargo.toml", "readme.md", "licens
 base-scheduler = "0.9.0"
 rustls-pki-types = { version = "1.16.0", features = ["std"] }
 zeroize = "1.8.2"
-# 0.23.48 or later, where aws-lc-rs puts the X25519MLKEM768 key exchange first without another feature. Name no other crypto provider feature of rustls, here or in development dependencies: with two in one build, rustls's `ClientConfig::builder` and `ServerConfig::builder` panic. The workspace's task tooling still turns on `ring` in workspace builds; see design/tls-crypto-provider.md.
-rustls = { version = "0.23.49", default-features = false, features = ["std", "aws_lc_rs", "tls12"], optional = true }
-# The same aws-lc-rs that rustls's `aws_lc_rs` feature builds, for QUIC Retry integrity tags, whose fixed 16-byte key rustls's stable interface cannot give its AEADs; see design/quic-tls.md.
-aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"], optional = true }
+# 0.23.48 or later, where aws-lc-rs puts the X25519MLKEM768 key exchange first without another feature. Name no crypto provider feature of rustls here or in development dependencies: only the `aws-lc-rs` and `ring` features below do, so that the application chooses; see design/tls-crypto-provider.md.
+rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12"], optional = true }
 rustls-native-certs = { version = "0.8.5", optional = true }
 event-listener = { version = "5.4.2", optional = true }
 futures-util = { version = "0.3.31", default-features = false, features = ["alloc", "async-await"], optional = true }
@@ -27,13 +25,18 @@ base-scheduler-native = "0.9.0"
 base-scheduler-tokio = "0.9.0"
 futures-lite = "2.6.1"
 bytes = "1.12.2"
-quinn-proto = { version = "0.11.19", default-features = false, features = ["rustls-aws-lc-rs"] }
-rcgen = { version = "0.14.7", default-features = false, features = ["aws_lc_rs", "pem"] }
+# Their crypto comes from the `aws-lc-rs` and `ring` features, as rustls's does.
+quinn-proto = { version = "0.11.19", default-features = false }
+rcgen = { version = "0.14.7", default-features = false, features = ["pem"] }
 tokio = { version = "1.53.3", features = ["rt", "net", "time"] }
 
 [features]
-# The default TLS provider, configured without naming its implementation.
-tls = ["dep:rustls", "dep:aws-lc-rs", "dep:rustls-native-certs", "dep:event-listener", "dep:futures-util"]
+# The default TLS provider, configured without naming its implementation. It uses the process's default crypto provider, which the application installs, unless `aws-lc-rs` or `ring` supplies one.
+tls = ["dep:rustls", "dep:rustls-native-certs", "dep:event-listener", "dep:futures-util"]
+# rustls's aws-lc-rs crypto provider, for `tls` when the application installs none.
+aws-lc-rs = ["tls", "rustls?/aws_lc_rs", "quinn-proto/rustls-aws-lc-rs", "rcgen/aws_lc_rs"]
+# rustls's ring crypto provider, for `tls` when the application installs none and `aws-lc-rs` is off.
+ring = ["tls", "rustls?/ring", "quinn-proto/rustls-ring", "rcgen/ring"]
 # Also expose the implementation's rustls types. Rustls's own features stay on its dependency line: naming them here as `rustls/...` would turn this feature on whenever `tls` is.
 rustls = ["tls"]
 

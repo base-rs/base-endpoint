@@ -7,8 +7,10 @@
 //! use base_endpoint::tls::{Acceptor, Configuration, Identity, rustls};
 //! use std::sync::Arc;
 //!
-//! fn acceptor(identity: Identity) -> std::io::Result<Acceptor> {
-//!     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+//! fn acceptor(
+//!     identity: Identity,
+//!     provider: Arc<rustls::crypto::CryptoProvider>,
+//! ) -> std::io::Result<Acceptor> {
 //!     let mut config = rustls::server_config(&Configuration::new().with_identity(identity), provider)?;
 //!     config.max_early_data_size = 16 * 1024;
 //!     Ok(Acceptor::from_rustls(Arc::new(config)))

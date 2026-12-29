@@ -109,7 +109,7 @@ impl SocketStreamWriter for Recording {
 #[test]
 fn output_rustls_queues_after_a_half_close_is_discarded() {
     let config = ::rustls::ClientConfig::builder_with_provider(Arc::new(
-        ::rustls::crypto::aws_lc_rs::default_provider(),
+        crate::tls::test_crypto::provider(),
     ))
     .with_safe_default_protocol_versions()
     .unwrap()

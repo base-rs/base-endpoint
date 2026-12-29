@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-#![cfg(feature = "tls")]
+#![cfg(all(feature = "tls", any(feature = "aws-lc-rs", feature = "ring")))]
 
 // Providers built from the neutral configuration, using only the default interface. No test in this process installs a process-wide crypto provider, so these use the built-in one.
 
@@ -223,9 +223,10 @@ fn a_client_verifies_an_ip_literal_against_the_certificate_addresses() {
 
 #[test]
 fn pkcs8_keys_of_each_kind_serve_handshakes() {
-    // Ed25519 and RSA keys have no SEC1 form, so these fail if a PKCS#8 key reaches the provider under another format.
+    // Ed25519 and RSA keys have no SEC1 form, so these fail if a PKCS#8 key reaches the provider under another format. rcgen generates RSA keys only with aws-lc-rs.
     for algorithm in [
         &rcgen::PKCS_ED25519,
+        #[cfg(feature = "aws-lc-rs")]
         &rcgen::PKCS_RSA_SHA256,
         &rcgen::PKCS_ECDSA_P384_SHA384,
     ] {

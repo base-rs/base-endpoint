@@ -5,7 +5,7 @@
 //!
 //! [`Configuration`] holds what an endpoint needs: a [`TrustStore`] to verify peers against, an optional [`Identity`] to present, and a [`Verification`] policy. Certificates and keys are parsed from PEM and checked when they are built; whether a configuration suits a client or a server, and whether a key matches its certificate, is checked when a provider is built from it. ALPN is not part of the configuration: HTTP and other protocols set it on the provider with [`TlsAlpn`].
 //!
-//! The `tls` Cargo feature supplies the default provider: `Connector::new(&configuration)` and `Acceptor::new(&configuration)` build a client and a server, and their handshakes produce a `Connection`. Other providers implement the same traits:
+//! The `tls` Cargo feature supplies the default provider: `Connector::new(&configuration)` and `Acceptor::new(&configuration)` build a client and a server, and their handshakes produce a `Connection`. Its cryptography is the application's choice: the process-wide crypto provider, if the application installed one, and otherwise the library that the `aws-lc-rs` or `ring` feature builds in, aws-lc-rs if both are on. Each of those features turns on `tls`; with `tls` alone and no installed provider, `new` returns `Unsupported`. A library should depend on `tls` alone and leave the choice to the application: a library that turns on `aws-lc-rs` overrides an application that chose `ring`. Other providers implement the same traits:
 //!
 //! - [`TlsConnect`] and [`TlsAccept`] complete client and server handshakes over an owned transport. Client connectors authenticate the peer's certificate and requested server identity, unless the configuration explicitly disables verification. Server acceptors apply their configured certificate and client-authentication policy. Providers own TLS I/O, shutdown and failed-handshake cleanup, and never fall back to plaintext.
 //! - [`TlsSession`] reports the negotiated ALPN protocol and the peer's certificate chain.
@@ -116,6 +116,8 @@ mod connection;
 mod connector;
 #[cfg(feature = "tls")]
 mod provider_config;
+#[cfg(all(test, any(feature = "aws-lc-rs", feature = "ring")))]
+mod test_crypto;
 
 #[cfg(feature = "tls")]
 #[cfg_attr(docsrs, doc(cfg(feature = "tls")))]

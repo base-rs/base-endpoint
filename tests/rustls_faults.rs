@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-#![cfg(feature = "rustls")]
+#![cfg(all(feature = "rustls", any(feature = "aws-lc-rs", feature = "ring")))]
 
 // A scripted in-memory scheduler connects the client under test to an
 // in-process rustls server. Transport faults are injected deterministically,
@@ -397,9 +397,10 @@ static IDENTITY: LazyLock<Identity> = LazyLock::new(|| {
     }
 });
 
-// Configurations name their crypto provider: the workspace build also enables rustls's ring feature, through the task tooling, and with two provider features rustls cannot choose a default.
+mod crypto;
+
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+    Arc::new(crypto::provider())
 }
 
 fn client_config() -> ClientConfig {

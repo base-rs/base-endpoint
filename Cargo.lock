@@ -262,7 +262,6 @@ checksum = "029955f4d9aaab2cddb9d338ff89e1e28526dbefea61837c1326dccaa36e57fb"
 name = "base-endpoint"
 version = "0.8.0"
 dependencies = [
- "aws-lc-rs",
  "base-scheduler",
  "base-scheduler-native",
  "base-scheduler-tokio",
@@ -1197,6 +1196,7 @@ checksum = "10b99e0098aa4082912d4c649628623db6aba77335e4f4569ff5083a6448b32e"
 dependencies = [
  "aws-lc-rs",
  "pem",
+ "ring",
  "rustls-pki-types",
  "time",
  "x509-parser",
@@ -1988,6 +1988,7 @@ dependencies = [
  "lazy_static",
  "nom",
  "oid-registry",
+ "ring",
  "rusticata-macros",
  "thiserror",
  "time",

@@ -56,7 +56,7 @@ where
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "aws-lc-rs", feature = "ring")))]
 mod tests;
 
 /// `None` when a failed plaintext read would block, otherwise its error.

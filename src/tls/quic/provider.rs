@@ -1,6 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
+use super::ghash::{self, Fast};
 use super::{
     CryptoError, DirectionalKeys, HeaderKey, KeyChange, Keys, Level, PAYLOAD_SIZE_LIMIT, PacketKey,
     PacketKeys, QuicAccept, QuicConnect, QuicSession, SAMPLE_SIZE, SessionKeys, TAG_SIZE, Version,
@@ -11,54 +12,35 @@ use ::rustls::{
     pki_types::ServerName,
     quic::{self, Secrets},
 };
-use aws_lc_rs::aead::{AES_128_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
-use std::{fmt, io, sync::OnceLock};
+use std::{fmt, io};
 
-/// RFC 9001 §5.8's Retry key, for QUIC version 1.
-const RETRY_KEY_1: [u8; 16] = [
-    0xbe, 0x0c, 0x69, 0x0b, 0x9f, 0x66, 0x57, 0x5a, 0x1d, 0x76, 0x6b, 0x54, 0xe3, 0x68, 0xc8, 0x4e,
-];
+/// GHASH's key for QUIC version 1's Retry tags: AES-128, under RFC 9001 §5.8's Retry key `be0c690b9f66575a1d766b54e368c84e`, of the zero block.
+static RETRY_HASH_1: ghash::Key = ghash::Key::new(0x72956a454ffaff5485a13a1244d01d47);
 
-/// RFC 9001 §5.8's Retry nonce, for QUIC version 1.
-const RETRY_NONCE_1: [u8; NONCE_LEN] = [
-    0x46, 0x15, 0x99, 0xd3, 0x5d, 0x63, 0x2b, 0xf2, 0x23, 0x98, 0x25, 0xbb,
-];
+/// What a version 1 Retry tag adds to its hash: AES-128, under the same key, of the first counter block, RFC 9001 §5.8's Retry nonce `461599d35d632bf2239825bb` then the 32-bit counter 1.
+const RETRY_MASK_1: u128 = 0x555e4b7493556eeaaf75d35bd7fba5d8;
 
-/// RFC 9369 §3.3.3's Retry key, for QUIC version 2.
-const RETRY_KEY_2: [u8; 16] = [
-    0x8f, 0xb4, 0xb0, 0x1b, 0x56, 0xac, 0x48, 0xe2, 0x60, 0xfb, 0xcb, 0xce, 0xad, 0x7c, 0xcc, 0x92,
-];
+/// GHASH's key for QUIC version 2's Retry tags: AES-128, under RFC 9369 §3.3.3's Retry key `8fb4b01b56ac48e260fbcbcead7ccc92`, of the zero block.
+static RETRY_HASH_2: ghash::Key = ghash::Key::new(0x65f6bee10d700eda919c5c6978e47a5d);
 
-/// RFC 9369 §3.3.3's Retry nonce, for QUIC version 2.
-const RETRY_NONCE_2: [u8; NONCE_LEN] = [
-    0xd8, 0x69, 0x69, 0xbc, 0x2d, 0x7c, 0x6d, 0x99, 0x90, 0xef, 0xb0, 0x4a,
-];
+/// What a version 2 Retry tag adds to its hash: AES-128, under the same key, of RFC 9369 §3.3.3's Retry nonce `d86969bc2d7c6d9990efb04a` then the 32-bit counter 1.
+const RETRY_MASK_2: u128 = 0x4e901396e3a9359f4535b65e5ad6ae51;
 
 /// The Retry Integrity Tag of `pseudo_packet` for `version`.
 ///
-/// aws-lc-rs, which rustls's `aws_lc_rs` feature already builds, computes it whatever crypto provider the configuration names: rustls's stable interface builds AES-128-GCM keys only from secrets it derives, never from a fixed key. Each version's key is expanded once per process.
+/// It is AES-128-GCM's tag of an empty plaintext under the version's fixed key and nonce, which is GHASH of the associated data plus the key's encryption of the first counter block. Since the key is public, so are both the hash key and that block, and the tag needs no AES, and no crypto library, whatever provider the configuration names: rustls's stable interface builds AES-128-GCM keys only from secrets it derives, never from a fixed key.
 fn retry_tag(version: Version, pseudo_packet: &[u8]) -> [u8; TAG_SIZE] {
-    static KEYS: [OnceLock<LessSafeKey>; 2] = [OnceLock::new(), OnceLock::new()];
-    let (slot, key, nonce) = match version {
-        Version::V1 => (&KEYS[0], &RETRY_KEY_1, RETRY_NONCE_1),
-        Version::V2 => (&KEYS[1], &RETRY_KEY_2, RETRY_NONCE_2),
+    retry_tag_with(version, pseudo_packet, Fast::detect())
+}
+
+/// The Retry Integrity Tag, with the CPU's carry-less multiply if `fast` proves it has one.
+fn retry_tag_with(version: Version, pseudo_packet: &[u8], fast: Option<Fast>) -> [u8; TAG_SIZE] {
+    let (key, mask) = match version {
+        Version::V1 => (&RETRY_HASH_1, RETRY_MASK_1),
+        Version::V2 => (&RETRY_HASH_2, RETRY_MASK_2),
     };
-    let key = slot.get_or_init(|| {
-        LessSafeKey::new(
-            UnboundKey::new(&AES_128_GCM, key).expect("an AES-128-GCM key is 16 bytes"),
-        )
-    });
     // SECURITY: Every Retry of a version reuses one nonce under one key, which RFC 9001 §5.8 and RFC 9369 §3.3.3 fix and publish. That is safe because the tag conceals nothing: the plaintext is empty, and the tag only proves that its sender saw the client's Initial, whose destination identifier the pseudo-packet holds.
-    let tag = key
-        .seal_in_place_separate_tag(
-            Nonce::assume_unique_for_key(nonce),
-            Aad::from(pseudo_packet),
-            &mut [],
-        )
-        .expect("AES-128-GCM seals an empty plaintext with up to 2^61 bytes of associated data, more than memory holds");
-    let mut output = [0; TAG_SIZE];
-    output.copy_from_slice(tag.as_ref());
-    output
+    (key.hash(pseudo_packet, fast) ^ mask).to_be_bytes()
 }
 
 /// The default provider's payload key.
@@ -339,4 +321,6 @@ impl QuicAccept for Acceptor {
 }
 
 #[cfg(test)]
+mod retry_tests;
+#[cfg(all(test, any(feature = "aws-lc-rs", feature = "ring")))]
 mod tests;

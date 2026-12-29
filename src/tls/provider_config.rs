@@ -24,11 +24,42 @@ use ::rustls::{
 use rustls_native_certs::CertificateResult;
 use std::{io, sync::Arc};
 
-/// The crypto provider that [`Connector::new`](super::Connector::new) and [`Acceptor::new`](super::Acceptor::new) use: the process default if the application installed one, otherwise rustls's aws-lc-rs provider. Unlike `ClientConfig::builder`, this installs nothing and never panics.
-pub(super) fn default_provider() -> Arc<CryptoProvider> {
+/// The crypto provider that [`Connector::new`](super::Connector::new) and [`Acceptor::new`](super::Acceptor::new) use: the process default if the application installed one, otherwise the one this crate's features build in. Unlike `ClientConfig::builder`, this installs nothing and never panics, even when another crate turns on a second provider feature of rustls.
+pub(super) fn default_provider() -> io::Result<Arc<CryptoProvider>> {
     CryptoProvider::get_default()
         .cloned()
-        .unwrap_or_else(|| Arc::new(::rustls::crypto::aws_lc_rs::default_provider()))
+        .or_else(built_in_provider)
+        .ok_or_else(no_provider)
+}
+
+/// rustls's aws-lc-rs provider, which the `aws-lc-rs` feature builds in.
+#[cfg(feature = "aws-lc-rs")]
+fn built_in_provider() -> Option<Arc<CryptoProvider>> {
+    Some(Arc::new(::rustls::crypto::aws_lc_rs::default_provider()))
+}
+
+/// rustls's ring provider, which the `ring` feature builds in.
+#[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
+#[expect(
+    deprecated,
+    reason = "rustls deprecates ring's provider for lacking post-quantum key exchange, but the application chose it by turning on `ring` without `aws-lc-rs`"
+)]
+fn built_in_provider() -> Option<Arc<CryptoProvider>> {
+    Some(Arc::new(::rustls::crypto::ring::default_provider()))
+}
+
+/// No provider is built in.
+#[cfg(not(any(feature = "aws-lc-rs", feature = "ring")))]
+fn built_in_provider() -> Option<Arc<CryptoProvider>> {
+    None
+}
+
+/// The error when no provider is built in and the application installed none. It is compiled with every feature, so that its test runs where coverage is measured.
+fn no_provider() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "no TLS crypto provider: turn on base-endpoint's `aws-lc-rs` or `ring` feature, or install one with rustls's `CryptoProvider::install_default` before building a connector or acceptor",
+    )
 }
 
 /// Compile `configuration` into a rustls client configuration using `provider`, with TLS 1.2 and 1.3 and no ALPN protocols. The system's certificates are read now, if the trust store includes them.
@@ -228,4 +259,6 @@ impl ServerCertVerifier for NoVerification {
 }
 
 #[cfg(test)]
+mod error_tests;
+#[cfg(all(test, any(feature = "aws-lc-rs", feature = "ring")))]
 mod tests;

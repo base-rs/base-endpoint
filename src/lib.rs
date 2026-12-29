@@ -69,9 +69,9 @@
 //!
 //! The first concrete transport covers TCP over IPv4/IPv6. TCP uses OS option defaults. UNIX sockets, UDP, URI parsing, named endpoints, socket-option policies, local source binding, Happy Eyeballs and built-in timeouts are not provided. The scheduler currently exposes only IP socket creation/address operations, so UNIX sockets need a scheduler extension. No concrete runtime is a production dependency, and TLS is optional.
 //!
-//! The [`tls`] module composes these endpoints with provider-neutral TLS, configured without naming its implementation; the optional `tls` feature supplies the default provider. The [`stream`] module describes plaintext byte I/O for established transports.
+//! The [`tls`] module composes these endpoints with provider-neutral TLS, configured without naming its implementation; the optional `tls` feature supplies the default provider, with the crypto library the application chooses through the `aws-lc-rs` or `ring` feature or installs itself. The [`stream`] module describes plaintext byte I/O for established transports.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
 

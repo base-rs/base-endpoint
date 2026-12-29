@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-#![cfg(feature = "rustls")]
+#![cfg(all(feature = "rustls", any(feature = "aws-lc-rs", feature = "ring")))]
 
 use base_endpoint::{
     AddressEndpoint, BindEndpoint, BindOptions, ConnectEndpoint,
@@ -31,9 +31,10 @@ use std::{
     time::Duration,
 };
 
-// Configurations name their crypto provider: the workspace build also enables rustls's ring feature, through the task tooling, and with two provider features rustls cannot choose a default.
+mod crypto;
+
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+    Arc::new(crypto::provider())
 }
 
 fn identity() -> (CertificateDer<'static>, PrivatePkcs8KeyDer<'static>) {
@@ -709,8 +710,27 @@ fn disabled_verification_rejects_tls12_and_tls13_handshake_signatures_that_do_no
     });
 }
 
+#[cfg(feature = "aws-lc-rs")]
 #[test]
 fn providers_built_from_a_configuration_default_to_aws_lc_rs_and_its_post_quantum_key_exchange() {
+    assert_eq!(
+        negotiated_key_exchange_group(),
+        rustls::NamedGroup::X25519MLKEM768
+    );
+}
+
+#[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
+#[test]
+fn providers_built_from_a_configuration_default_to_ring_without_aws_lc_rs() {
+    // ring offers no post-quantum key exchange, and a rustls server with ring prefers P-384, after a HelloRetryRequest when the client sent another share (design/tls-crypto-provider.md).
+    assert_eq!(
+        negotiated_key_exchange_group(),
+        rustls::NamedGroup::secp384r1
+    );
+}
+
+/// The key exchange that a connector and an acceptor built from configurations negotiate, as each side reports it.
+fn negotiated_key_exchange_group() -> rustls::NamedGroup {
     let scheduler = native();
     block_on(async {
         let (cert, key) = identity();
@@ -746,17 +766,25 @@ fn providers_built_from_a_configuration_default_to_aws_lc_rs_and_its_post_quantu
         .await;
         let client = client.unwrap();
         let (accepted, _) = accepted.unwrap();
-        for state in [client.rustls(), accepted.rustls()] {
-            assert_eq!(
-                state.negotiated_key_exchange_group().unwrap().name(),
-                rustls::NamedGroup::X25519MLKEM768
-            );
-        }
+        let group = client
+            .rustls()
+            .negotiated_key_exchange_group()
+            .unwrap()
+            .name();
+        assert_eq!(
+            accepted
+                .rustls()
+                .negotiated_key_exchange_group()
+                .unwrap()
+                .name(),
+            group
+        );
         client.abort(&scheduler).await.unwrap();
         accepted.abort(&scheduler).await.unwrap();
         listener.close(&scheduler).await.unwrap();
         scheduler.shutdown().await;
-    });
+        group
+    })
 }
 
 #[test]
@@ -769,7 +797,7 @@ fn configurations_compile_only_for_providers_that_support_a_safe_protocol_versio
     .unwrap();
     let provider = Arc::new(rustls::crypto::CryptoProvider {
         cipher_suites: Vec::new(),
-        ..rustls::crypto::aws_lc_rs::default_provider()
+        ..crypto::provider()
     });
     let configuration = Configuration::new()
         .with_identity(identity)

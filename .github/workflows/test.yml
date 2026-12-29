@@ -27,6 +27,18 @@ jobs:
       - name: Install coverage tool
         run: cargo install cargo-llvm-cov --locked
       - run: cargo fmt --all -- --check
+      - name: Allow one exemption from denying unsafe code
+        run: |
+          if ! grep -qx '#!\[deny(unsafe_code)\]' src/lib.rs; then
+            echo "::error::src/lib.rs no longer denies unsafe code"
+            exit 1
+          fi
+          # Every lint attribute naming `unsafe_code` among others, with whitespace removed so that rustfmt's layouts match.
+          exemptions=$(git ls-files -z '*.rs' | xargs -0 cat | tr -d ' \t\n' | { grep -oE '(allow|expect|warn)\([^)]*unsafe_code' || true; } | wc -l)
+          if [ "$exemptions" -ne 1 ]; then
+            echo "::error::expected one exemption from deny(unsafe_code), in ghash::Fast::hash; found $exemptions"
+            exit 1
+          fi
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: Check API documentation
         env:
@@ -45,11 +57,94 @@ jobs:
           components: clippy
           cache-shared-key: tls-feature-cargo-v1
       - run: cargo clippy --all-targets --no-default-features --features tls --locked -- -D warnings
+      - run: cargo clippy --all-targets --no-default-features --features rustls --locked -- -D warnings
       - run: cargo clippy --all-targets --no-default-features --locked -- -D warnings
+      - name: Test without a built-in crypto provider
+        run: |
+          cargo test --locked -p base-endpoint --no-default-features --features tls
+          cargo test --locked -p base-endpoint --no-default-features --features rustls
+      - name: Build no crypto library with `tls` alone
+        run: |
+          # Every target's dependencies, and the host's development ones too: on wasm32-unknown-unknown, which this crate does not support, quinn-proto always depends on ring.
+          cargo tree --locked -p base-endpoint -e normal,build --target all --no-default-features --features rustls --prefix none > tree.txt
+          cargo tree --locked -p base-endpoint -e normal,build,dev --no-default-features --features rustls --prefix none >> tree.txt
+          if grep -E '^(ring|aws-lc-rs|aws-lc-sys) v' tree.txt; then
+            echo "::error::the tls feature alone builds a crypto library"
+            exit 1
+          fi
       - name: Document the default TLS interface
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --no-deps --no-default-features --features tls --locked
+
+  providers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - provider: ring
+            other: aws-lc-rs|aws-lc-sys
+          - provider: aws-lc-rs
+            other: ring
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          components: clippy, llvm-tools-preview
+          cache-shared-key: providers-${{ matrix.provider }}-cargo-v1
+      - name: Install Bake launcher
+        run: cargo install cargo-bake --locked
+      - name: Install coverage tool
+        run: cargo install cargo-llvm-cov --locked
+      - run: cargo clippy --all-targets --no-default-features --features rustls,${{ matrix.provider }} --locked -- -D warnings
+      - name: Run the package's tests and require complete source-region coverage
+        run: cargo bake --locked test:coverage --package base-endpoint --features rustls --features ${{ matrix.provider }}
+      - name: Build no other crypto library
+        env:
+          OTHER: ${{ matrix.other }}
+        run: |
+          # Every target's dependencies, and the host's development ones too: on wasm32-unknown-unknown, which this crate does not support, quinn-proto always depends on ring.
+          cargo tree --locked -p base-endpoint -e normal,build --target all --no-default-features --features rustls,${{ matrix.provider }} --prefix none > tree.txt
+          cargo tree --locked -p base-endpoint -e normal,build,dev --no-default-features --features rustls,${{ matrix.provider }} --prefix none >> tree.txt
+          if grep -E "^($OTHER) v" tree.txt; then
+            echo "::error::the ${{ matrix.provider }} feature builds another crypto library"
+            exit 1
+          fi
+
+  aarch64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          components: clippy, llvm-tools-preview
+          cache-shared-key: aarch64-cargo-v1
+      - name: Install Bake launcher
+        run: cargo install cargo-bake --locked
+      - name: Install coverage tool
+        run: cargo install cargo-llvm-cov --locked
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Run workspace tests and require complete source-region coverage
+        run: cargo bake --locked test:coverage --all-targets true --all-features true
+      - name: Require the carry-less multiply
+        run: |
+          cargo test --locked -p base-endpoint --all-features --lib quic -- --nocapture > quic.txt 2>&1 || { cat quic.txt; exit 1; }
+          cat quic.txt
+          for test in ghash::tests::the_carry_less_multiply_matches_the_bit_by_bit_reference retry_tests::retry_tags_match_those_of_aws_lc_rs_and_ring retry_tests::retry_tags_match_the_rfcs; do
+            if ! grep -qE "^test .*::$test \.\.\. ok$" quic.txt; then
+              echo "::error::$test did not pass"
+              exit 1
+            fi
+          done
+          if grep -E 'no carry-less' quic.txt; then
+            echo "::error::the PMULL path did not run"
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - run: cargo +1.88.0 test --locked --workspace --all-features --exclude base-endpoint-bake
 
   msrv:
     runs-on: ubuntu-latest
@@ -78,7 +173,7 @@ jobs:
 
   test-result:
     if: always()
-    needs: [test, tls-feature, msrv, license]
+    needs: [test, tls-feature, providers, aarch64, msrv, license]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

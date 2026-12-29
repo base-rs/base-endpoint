@@ -21,7 +21,7 @@ pub struct Connector {
 impl Connector {
     /// Build a client from a neutral configuration, verifying servers against its trust store, or not at all with [`Verification::None`](super::Verification::None), and presenting its identity, if any, as a client certificate. It offers TLS 1.2 and 1.3 and no ALPN protocols.
     ///
-    /// The system's certificates, if the trust store includes them, are read now, once. The crypto implementation is the process-wide default if the application installed one before this call, and otherwise the built-in one; so two equal configurations can build connectors that use different cryptography.
+    /// The system's certificates, if the trust store includes them, are read now, once. The crypto implementation is the process-wide default if the application installed one before this call, and otherwise the one that this crate's `aws-lc-rs` or `ring` feature builds in, aws-lc-rs if both are on; so two equal configurations can build connectors that use different cryptography.
     #[cfg_attr(
         feature = "rustls",
         doc = "\n\nThe default is rustls's process-wide `CryptoProvider`, which an application installs with `CryptoProvider::install_default`. To use a provider for one connector only, build it with [`tls::rustls::client_config`](crate::tls::rustls::client_config) and [`from_rustls`](Self::from_rustls)."
@@ -29,14 +29,13 @@ impl Connector {
     ///
     /// # Errors
     ///
-    /// `InvalidInput` when the configuration has no trust store and does not disable verification, when the identity's certificate or key is unusable or they do not match, or when an installed process-wide provider supports neither TLS 1.2 nor 1.3; `InvalidData` for a trusted certificate that does not parse; `NotFound` when the system's store gives no certificates and none were given explicitly. The type of any error source is unspecified.
+    /// `InvalidInput` when the configuration has no trust store and does not disable verification, when the identity's certificate or key is unusable or they do not match, or when an installed process-wide provider supports neither TLS 1.2 nor 1.3; `Unsupported` when the application installed no process-wide provider and neither the `aws-lc-rs` nor the `ring` feature is on; `InvalidData` for a trusted certificate that does not parse; `NotFound` when the system's store gives no certificates and none were given explicitly. The type of any error source is unspecified.
     pub fn new(configuration: &Configuration) -> io::Result<Self> {
-        Ok(Self {
-            config: Arc::new(provider_config::client_config(
-                configuration,
-                provider_config::default_provider(),
-            )?),
-        })
+        provider_config::default_provider()
+            .and_then(|provider| provider_config::client_config(configuration, provider))
+            .map(|config| Self {
+                config: Arc::new(config),
+            })
     }
 
     /// Share an explicitly configured rustls client configuration, which may use any rustls crypto provider.
