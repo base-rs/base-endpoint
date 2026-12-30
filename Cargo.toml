@@ -11,7 +11,7 @@ readme = "readme.md"
 include = ["src/**", "tests/**", "design/**", "Cargo.toml", "readme.md", "license.md", "releases.md"]
 
 [dependencies]
-base-scheduler = "0.9.0"
+base-scheduler = "0.10.0"
 rustls-pki-types = { version = "1.16.0", features = ["std"] }
 zeroize = "1.8.2"
 # 0.23.48 or later, where aws-lc-rs puts the X25519MLKEM768 key exchange first without another feature. Name no crypto provider feature of rustls here or in development dependencies: only the `aws-lc-rs` and `ring` features below do, so that the application chooses; see design/tls-crypto-provider.md.
@@ -21,8 +21,8 @@ event-listener = { version = "5.4.2", optional = true }
 futures-util = { version = "0.3.31", default-features = false, features = ["alloc", "async-await"], optional = true }
 
 [dev-dependencies]
-base-scheduler-native = "0.9.0"
-base-scheduler-tokio = "0.9.0"
+base-scheduler-native = "0.10.0"
+base-scheduler-tokio = "0.10.0"
 futures-lite = "2.6.1"
 bytes = "1.12.2"
 # Their crypto comes from the `aws-lc-rs` and `ring` features, as rustls's does.
