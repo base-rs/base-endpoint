@@ -1,5 +1,24 @@
 # Releases
 
+## v0.9.0
+
+**Breaking changes**
+
+- base-endpoint requires base-scheduler 0.10, and base-scheduler-native and base-scheduler-tokio 0.10 for its tests, and its endpoints, connections and TLS take and return base-scheduler 0.10's types, so a crate using base-scheduler directly moves to 0.10 with it; base-scheduler 0.10.0's release notes describe its changes. ([#46](https://github.com/base-rs/base-endpoint/pull/46))
+- `tls` and `rustls` no longer choose a crypto library. Turn on base-endpoint's `aws-lc-rs` feature (the previous default) or `ring`, or install a provider with rustls's `CryptoProvider::install_default` before building a connector or acceptor; otherwise `Connector::new` and `Acceptor::new` return `io::ErrorKind::Unsupported`, and rustls's own `ClientConfig::builder` and `ServerConfig::builder` panic, as they do when rustls has no provider. Only base-endpoint's own features count: turning on rustls's `aws_lc_rs` through another dependency builds the library but does not select it, unless something installs it as the process default first, as rustls's `builder` functions do. Code that names `tls::rustls::crypto::aws_lc_rs` through the re-export no longer compiles unless something turns on that rustls feature, and compiles as before with `aws-lc-rs`. Libraries should depend on `tls` alone and leave the choice to the application. ([#45](https://github.com/base-rs/base-endpoint/pull/45))
+
+**Changes**
+
+- Require base-scheduler 0.10, which reads and writes datagrams in batches, completes packet reads as closed after a read shutdown, and can keep Native tasks on their workers. ([#46](https://github.com/base-rs/base-endpoint/pull/46))
+- Let the application choose the TLS crypto library, with `aws-lc-rs` and `ring` features, and compute QUIC Retry tags without one. ([#45](https://github.com/base-rs/base-endpoint/pull/45))
+- Add `retry_integrity_tag` to `QuicConnect` and `QuicAccept`, which the default provider implements for QUIC versions 1 and 2. ([#44](https://github.com/base-rs/base-endpoint/pull/44))
+- State the QUIC TLS interface's gap to aws-lc-rs as shares of instructions and of time, which differ. ([#43](https://github.com/base-rs/base-endpoint/pull/43))
+- Add `tls::quic`, a provider-neutral TLS interface for QUIC whose packet and header keys are the provider's own types, implemented by the default `Connector` and `Acceptor`. ([#42](https://github.com/base-rs/base-endpoint/pull/42))
+- Update base-project to 0.2.0, bake-cargo to 0.16.0, bake-test to 0.4.3 and bake to 0.30.1. ([#41](https://github.com/base-rs/base-endpoint/pull/41))
+- Report a missing TLS close notification with rustls's own message, and stop requiring that `Debug` output and error text never name rustls. ([#40](https://github.com/base-rs/base-endpoint/pull/40))
+- Remove the check that the `tls` feature's documentation never mentions rustls, since rustls need only stay replaceable. ([#39](https://github.com/base-rs/base-endpoint/pull/39))
+- Publish each release when its pull request merges, using Bake Cargo 0.15.0. ([#38](https://github.com/base-rs/base-endpoint/pull/38))
+
 ## v0.8.0
 
 **Breaking changes**
